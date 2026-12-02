@@ -24,6 +24,14 @@
             </intent-filter>
         </activity>
 
+        <!-- Jagex Account sign-in (WebView), in the main process -->
+        <activity
+            android:name=".JagexLoginActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden" />
+
         <!-- The JVM lives in its own process: System.exit() or a JVM crash only kills this. -->
         <activity
             android:name=".JvmActivity"

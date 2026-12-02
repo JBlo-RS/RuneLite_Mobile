@@ -27,7 +27,7 @@ Run the stock RuneLite client on Android (ARM64), PojavLauncher-style:
 
 ## Trying the APK
 
-1. Download `apk/runelite-mobile-0.23.3-debug.apk` on the phone (ARM64, Android 8+)
+1. Download `apk/runelite-mobile-0.24.0-debug.apk` on the phone (ARM64, Android 8+)
    and install it. Allow installs from your browser/files app when asked.
 2. Open **RuneLite Mobile** and tap **Run JVM probe**. The first run unpacks the JRE,
    which takes a few seconds.
@@ -189,13 +189,28 @@ and the helper is not shipped for Linux anyway. Instead, the app does what the J
 Launcher does: it sets `JX_SESSION_ID`, `JX_CHARACTER_ID` and `JX_DISPLAY_NAME` in the
 JVM's environment, and the game client reads them.
 
-1. On a PC, in the Jagex Launcher, add `--insecure-write-credentials` to RuneLite's
-   client arguments, then launch RuneLite once. It writes
-   `credentials.properties` to the `.runelite` folder in your user folder.
-2. Copy that file to the phone. Tap **Jagex account** and pick it.
+The app can save any number of characters and switch between them. Tap **Add** (or
+**Switch → Add account**) on the main screen, then either:
 
-The file is a login token, so treat it like a password. The app keeps only the
-`JX_*` keys, in its private storage, and never logs their values.
+- **Sign in on this phone.** Jagex's own sign-in page opens in the app. After you sign
+  in, every OSRS character on that Jagex account is saved. This follows the Jagex
+  Launcher's sign-in steps, the same way the open-source
+  [Bolt launcher](https://github.com/Adamcake/Bolt) does (`JagexLoginActivity`).
+- **Import credentials.properties from a PC.** In the Jagex Launcher, add
+  `--insecure-write-credentials` to RuneLite's client arguments, then launch RuneLite
+  once. It writes `credentials.properties` to the `.runelite` folder in your user folder.
+  Copy that file to the phone and pick it.
+
+**Switch** picks the character the next **Play** uses, including "No Jagex account" for
+username and password login. **Manage** renames (an in-app nickname) or removes a
+character. The game reads the credentials when it starts, so to change character, close
+the game and press Play again.
+
+Each character is stored as `files/jagex/accounts/<character id>.properties` in the app's
+private storage, and the active one's id is in `files/jagex/active`. The app keeps only
+the `JX_*` values (never your password) and never logs them. A single account imported
+by an older version is moved into this layout automatically. If a saved session stops
+working, add the account again to refresh it.
 
 ## Developer mode
 

@@ -24,12 +24,12 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.util.Properties;
 
 /** Launch screen: play, account, settings, and the developer/test tools under "More". */
 public class MainActivity extends Activity {
     private static final int REQ_IMPORT_CREDENTIALS = 1;
     private static final int REQ_IMPORT_PLUGIN = 2;
+    private static final int REQ_JAGEX_LOGIN = 3;
     // Height of the game's virtual screen: higher = sharper picture, smaller buttons and text
     private static final int[] UI_SIZES = {1080, 900, 720, 630, 540};
     private static final String[] UI_SIZE_NAMES = {"1080p", "900p", "720p", "630p", "540p"};
@@ -315,16 +315,20 @@ public class MainActivity extends Activity {
         select(sizeChoice, uiSizeIndex());
         select(scalingChoice, prefs().getBoolean("sharpScaling", false) ? 1 : 0);
         select(gpuChoice, gpu() ? 1 : 0);
-        Properties creds = JagexCredentials.load(this);
-        if (creds == null) {
+        JagexCredentials.Account active = JagexCredentials.active(this);
+        int saved = JagexCredentials.list(this).size();
+        if (active == null) {
             accountName.setText("No Jagex account");
-            accountHint.setText("Log in with username and password in the game");
-            accountAction.setText("Import");
+            accountHint.setText(saved == 0 ? "Log in with username and password in the game"
+                    : saved + " saved · username and password login selected");
         } else {
-            accountName.setText(creds.getProperty("JX_DISPLAY_NAME", "Jagex account"));
-            accountHint.setText("Jagex account, logs in automatically");
-            accountAction.setText("Remove");
+            accountName.setText(active.title());
+            String hint = "Jagex account, logs in automatically";
+            if (!active.title().equals(active.displayName())) hint = active.displayName() + " · " + hint;
+            if (saved > 1) hint += " · " + saved + " saved";
+            accountHint.setText(hint);
         }
+        accountAction.setText(saved == 0 ? "Add" : "Switch");
     }
 
     private void launch(String mode) {
@@ -335,48 +339,166 @@ public class MainActivity extends Activity {
                 .putExtra(JvmActivity.EXTRA_SHARP_SCALING, prefs().getBoolean("sharpScaling", false)));
     }
 
+    // ------------------------------------------------------------ Jagex accounts
+
     private void onAccountAction() {
-        Properties creds = JagexCredentials.load(this);
-        if (creds == null) {
-            new AlertDialog.Builder(this)
-                    .setTitle("Import Jagex account")
-                    .setMessage("Pick the credentials.properties file RuneLite wrote on your PC.\n\n"
-                            + "On the PC: in the Jagex Launcher, open RuneLite's settings and add the "
-                            + "client argument --insecure-write-credentials, then launch RuneLite once. "
-                            + "It writes credentials.properties into the .runelite folder in your user "
-                            + "folder. Copy that file to this phone.\n\n"
-                            + "The file logs in to your account, so treat it like a password. It is "
-                            + "stored only in this app's private storage.")
-                    .setPositiveButton("Choose file", (d, w) -> startActivityForResult(
-                            new Intent(Intent.ACTION_OPEN_DOCUMENT)
-                                    .addCategory(Intent.CATEGORY_OPENABLE)
-                                    .setType("*/*"), REQ_IMPORT_CREDENTIALS))
-                    .setNegativeButton("Cancel", null)
-                    .show();
-        } else {
-            new AlertDialog.Builder(this)
-                    .setTitle("Remove Jagex account?")
-                    .setMessage("RuneLite currently logs in as "
-                            + creds.getProperty("JX_DISPLAY_NAME", "the imported character")
-                            + ". Remove the imported credentials from this phone?")
-                    .setPositiveButton("Remove", (d, w) -> {
-                        JagexCredentials.delete(this);
-                        refresh();
-                    })
-                    .setNegativeButton("Keep", null)
-                    .show();
+        if (JagexCredentials.list(this).isEmpty()) addAccount();
+        else showAccounts();
+    }
+
+    /** Pick which saved character the next Play uses. */
+    private void showAccounts() {
+        java.util.List<JagexCredentials.Account> accounts = JagexCredentials.list(this);
+        String activeId = JagexCredentials.activeId(this);
+        String[] rows = new String[accounts.size() + 1];
+        int checked = accounts.size();
+        for (int i = 0; i < accounts.size(); i++) {
+            JagexCredentials.Account a = accounts.get(i);
+            rows[i] = a.title().equals(a.displayName()) ? a.title() : a.title() + "  (" + a.displayName() + ")";
+            if (a.id.equals(activeId)) checked = i;
         }
+        rows[accounts.size()] = "No Jagex account (username and password)";
+        new AlertDialog.Builder(this)
+                .setTitle("Jagex accounts")
+                .setSingleChoiceItems(rows, checked, (d, i) -> {
+                    String id = i < accounts.size() ? accounts.get(i).id : null;
+                    JagexCredentials.setActive(this, id);
+                    refresh();
+                    d.dismiss();
+                    Toast.makeText(this, id == null ? "Next Play: username and password login"
+                            : "Next Play logs in as " + accounts.get(i).title(), Toast.LENGTH_SHORT).show();
+                })
+                .setPositiveButton("Add account", (d, w) -> addAccount())
+                .setNeutralButton("Manage", (d, w) -> manageAccounts())
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
+    private void addAccount() {
+        new AlertDialog.Builder(this)
+                .setTitle("Add Jagex account")
+                .setItems(new String[]{
+                        "Sign in on this phone",
+                        "Import credentials.properties from a PC"}, (d, i) -> {
+                    if (i == 0) {
+                        startActivityForResult(new Intent(this, JagexLoginActivity.class), REQ_JAGEX_LOGIN);
+                    } else {
+                        importCredentialsHelp();
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void importCredentialsHelp() {
+        new AlertDialog.Builder(this)
+                .setTitle("Import Jagex account")
+                .setMessage("Pick the credentials.properties file RuneLite wrote on your PC.\n\n"
+                        + "On the PC: in the Jagex Launcher, open RuneLite's settings and add the "
+                        + "client argument --insecure-write-credentials, then launch RuneLite once. "
+                        + "It writes credentials.properties into the .runelite folder in your user "
+                        + "folder. Copy that file to this phone.\n\n"
+                        + "The file logs in to your account, so treat it like a password. It is "
+                        + "stored only in this app's private storage.")
+                .setPositiveButton("Choose file", (d, w) -> startActivityForResult(
+                        new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                                .addCategory(Intent.CATEGORY_OPENABLE)
+                                .setType("*/*"), REQ_IMPORT_CREDENTIALS))
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void manageAccounts() {
+        java.util.List<JagexCredentials.Account> accounts = JagexCredentials.list(this);
+        if (accounts.isEmpty()) {
+            showAccounts();
+            return;
+        }
+        String[] rows = new String[accounts.size()];
+        for (int i = 0; i < rows.length; i++) {
+            JagexCredentials.Account a = accounts.get(i);
+            rows[i] = a.title() + "  ·  " + a.sourceLabel();
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Manage accounts")
+                .setItems(rows, (d, i) -> manageAccount(accounts.get(i)))
+                .setNegativeButton("Back", (d, w) -> showAccounts())
+                .show();
+    }
+
+    private void manageAccount(JagexCredentials.Account a) {
+        new AlertDialog.Builder(this)
+                .setTitle(a.title())
+                .setItems(new String[]{"Rename", "Remove from this phone"}, (d, i) -> {
+                    if (i == 0) renameAccount(a);
+                    else confirmRemove(a);
+                })
+                .setNegativeButton("Back", (d, w) -> manageAccounts())
+                .show();
+    }
+
+    private void renameAccount(JagexCredentials.Account a) {
+        android.widget.EditText input = new android.widget.EditText(this);
+        input.setSingleLine(true);
+        input.setHint(a.displayName());
+        String current = a.props.getProperty(JagexCredentials.NICKNAME);
+        if (current != null) input.setText(current);
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setPadding(dp(20), dp(8), dp(20), 0);
+        wrap.addView(input, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
+        new AlertDialog.Builder(this)
+                .setTitle("Nickname")
+                .setMessage("Shown in this app only. Leave empty to use the in-game name.")
+                .setView(wrap)
+                .setPositiveButton("Save", (d, w) -> {
+                    JagexCredentials.rename(this, a.id, input.getText().toString());
+                    refresh();
+                    manageAccounts();
+                })
+                .setNegativeButton("Cancel", (d, w) -> manageAccounts())
+                .show();
+    }
+
+    private void confirmRemove(JagexCredentials.Account a) {
+        new AlertDialog.Builder(this)
+                .setTitle("Remove " + a.title() + "?")
+                .setMessage("This removes its saved login from this phone. You can add it again later.")
+                .setPositiveButton("Remove", (d, w) -> {
+                    JagexCredentials.remove(this, a.id);
+                    refresh();
+                    if (!JagexCredentials.list(this).isEmpty()) manageAccounts();
+                })
+                .setNegativeButton("Keep", (d, w) -> manageAccounts())
+                .show();
     }
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        if (resultCode != RESULT_OK || data == null) return;
+        if (requestCode != REQ_JAGEX_LOGIN && data.getData() == null) return;
         if (requestCode == REQ_IMPORT_PLUGIN) {
             String error = LocalPlugins.importJar(this, data.getData());
             Toast.makeText(this, error == null ? "Plugin imported. Start Developer mode to use it." : error,
                     Toast.LENGTH_LONG).show();
             if (error == null) showPlugins();
+            return;
+        }
+        if (requestCode == REQ_JAGEX_LOGIN) {
+            String[] ids = data.getStringArrayExtra(JagexLoginActivity.EXTRA_SAVED_IDS);
+            if (ids == null || ids.length == 0) return;
+            if (ids.length == 1) {
+                JagexCredentials.setActive(this, ids[0]);
+                JagexCredentials.Account a = JagexCredentials.get(this, ids[0]);
+                Toast.makeText(this, "Added " + (a == null ? "account" : a.title()), Toast.LENGTH_LONG).show();
+                refresh();
+            } else {
+                Toast.makeText(this, "Added " + ids.length + " characters. Pick one to play.",
+                        Toast.LENGTH_LONG).show();
+                refresh();
+                showAccounts();
+            }
             return;
         }
         if (requestCode != REQ_IMPORT_CREDENTIALS) return;
