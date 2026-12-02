@@ -341,6 +341,31 @@ public class MainActivity extends Activity {
 
     // ------------------------------------------------------------ Jagex accounts
 
+    /** JagexLoginActivity comes back here with the characters it saved. */
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        String[] ids = intent.getStringArrayExtra(JagexLoginActivity.EXTRA_SAVED_IDS);
+        if (ids != null) {
+            intent.removeExtra(JagexLoginActivity.EXTRA_SAVED_IDS);
+            onAccountsAdded(ids);
+        }
+    }
+
+    private void onAccountsAdded(String[] ids) {
+        if (ids == null || ids.length == 0) return;
+        if (ids.length == 1) {
+            JagexCredentials.setActive(this, ids[0]);
+            JagexCredentials.Account a = JagexCredentials.get(this, ids[0]);
+            Toast.makeText(this, "Added " + (a == null ? "account" : a.title()), Toast.LENGTH_LONG).show();
+            refresh();
+        } else {
+            Toast.makeText(this, "Added " + ids.length + " characters. Pick one to play.", Toast.LENGTH_LONG).show();
+            refresh();
+            showAccounts();
+        }
+    }
+
     private void onAccountAction() {
         if (JagexCredentials.list(this).isEmpty()) addAccount();
         else showAccounts();
@@ -486,19 +511,7 @@ public class MainActivity extends Activity {
             return;
         }
         if (requestCode == REQ_JAGEX_LOGIN) {
-            String[] ids = data.getStringArrayExtra(JagexLoginActivity.EXTRA_SAVED_IDS);
-            if (ids == null || ids.length == 0) return;
-            if (ids.length == 1) {
-                JagexCredentials.setActive(this, ids[0]);
-                JagexCredentials.Account a = JagexCredentials.get(this, ids[0]);
-                Toast.makeText(this, "Added " + (a == null ? "account" : a.title()), Toast.LENGTH_LONG).show();
-                refresh();
-            } else {
-                Toast.makeText(this, "Added " + ids.length + " characters. Pick one to play.",
-                        Toast.LENGTH_LONG).show();
-                refresh();
-                showAccounts();
-            }
+            onAccountsAdded(data.getStringArrayExtra(JagexLoginActivity.EXTRA_SAVED_IDS));
             return;
         }
         if (requestCode != REQ_IMPORT_CREDENTIALS) return;

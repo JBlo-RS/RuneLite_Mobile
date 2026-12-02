@@ -24,13 +24,22 @@
             </intent-filter>
         </activity>
 
-        <!-- Jagex Account sign-in (WebView), in the main process -->
+        <!-- Jagex Account sign-in. The sign-in runs in the browser, which hands the result back
+             as jagex:code=...,state=... (the Jagex Launcher's own scheme); singleTask so that
+             lands on the screen that started it. -->
         <activity
             android:name=".JagexLoginActivity"
-            android:exported="false"
+            android:exported="true"
+            android:launchMode="singleTask"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
-            android:windowSoftInputMode="adjustResize"
-            android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden" />
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="jagex" />
+            </intent-filter>
+        </activity>
 
         <!-- The JVM lives in its own process: System.exit() or a JVM crash only kills this. -->
         <activity

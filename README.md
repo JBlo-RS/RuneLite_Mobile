@@ -27,7 +27,7 @@ Run the stock RuneLite client on Android (ARM64), PojavLauncher-style:
 
 ## Trying the APK
 
-1. Download `apk/runelite-mobile-0.24.0-debug.apk` on the phone (ARM64, Android 8+)
+1. Download `apk/runelite-mobile-0.24.1-debug.apk` on the phone (ARM64, Android 8+)
    and install it. Allow installs from your browser/files app when asked.
 2. Open **RuneLite Mobile** and tap **Run JVM probe**. The first run unpacks the JRE,
    which takes a few seconds.
@@ -192,10 +192,13 @@ JVM's environment, and the game client reads them.
 The app can save any number of characters and switch between them. Tap **Add** (or
 **Switch → Add account**) on the main screen, then either:
 
-- **Sign in on this phone.** Jagex's own sign-in page opens in the app. After you sign
-  in, every OSRS character on that Jagex account is saved. This follows the Jagex
-  Launcher's sign-in steps, the same way the open-source
-  [Bolt launcher](https://github.com/Adamcake/Bolt) does (`JagexLoginActivity`).
+- **Sign in on this phone.** Jagex blocks its sign-in page inside apps, so this runs in
+  your browser. Step 1: sign in; the browser hands the result back to the app (or you
+  paste the address you end up on). Step 2: a confirmation page ends on an address
+  starting `http://localhost/#code=`, which an app can't receive, so you copy it from
+  the address bar and paste it into the app. Every OSRS character on that Jagex account
+  is then saved. This follows the Jagex Launcher's sign-in steps, the same way the
+  open-source [Bolt launcher](https://github.com/Adamcake/Bolt) does (`JagexLoginActivity`).
 - **Import credentials.properties from a PC.** In the Jagex Launcher, add
   `--insecure-write-credentials` to RuneLite's client arguments, then launch RuneLite
   once. It writes `credentials.properties` to the `.runelite` folder in your user folder.
