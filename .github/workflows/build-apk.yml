@@ -1,0 +1,36 @@
+name: Build APK
+
+# Builds the debug APK in the cloud, so the app can be built without a PC.
+# Run it from the Actions tab (Run workflow) or by pushing; download the APK from the run's Artifacts.
+on:
+  push:
+    paths:
+      - 'android/**'
+      - 'assets/**'
+      - '.github/workflows/build-apk.yml'
+  workflow_dispatch:
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install SDK platform, NDK and CMake
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.1.12297006" "cmake;3.31.6"
+
+      - name: Build debug APK
+        working-directory: android
+        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runelite-mobile-apk
+          path: android/app/build/outputs/apk/debug/*.apk
