@@ -134,6 +134,9 @@ final class AwtBridge {
     /** Shows the RuneLite sidebar panel whose button has this tooltip, e.g. "Configuration". */
     static native void selectSidebarTab(String tooltip);
 
+    /** App in the background (true) or back (false): see jvmhelper ScreenCompositor.setPaused. */
+    static native void setPaused(boolean paused);
+
     /** Maximizes resizable Java frames to the virtual screen (see jvmhelper WindowManager). */
     static native void installWindowManager();
 

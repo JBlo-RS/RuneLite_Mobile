@@ -43,7 +43,7 @@ public class MainActivity extends Activity {
     private static final int MUTED = 0xFF8C8C8C;
 
     private TextView accountName, accountHint, accountAction;
-    private LinearLayout layoutChoice, sizeChoice, scalingChoice, gpuChoice, more;
+    private LinearLayout layoutChoice, sizeChoice, scalingChoice, gpuChoice, fpsChoice, more;
     private TextView moreToggle;
 
     @Override
@@ -231,6 +231,16 @@ public class MainActivity extends Activity {
                 + "pixels (soft), Sharp keeps them crisp (blocky, like OSRS on a big monitor).", 12, MUTED),
                 marginTop(dp(6)));
 
+        card.addView(label("FRAME RATE"), marginTop(dp(16)));
+        fpsChoice = segmented(FPS_NAMES, i -> {
+            prefs().edit().putInt("maxFps", FPS_VALUES[i]).apply();
+            refresh();
+        });
+        card.addView(fpsChoice, marginTop(dp(8)));
+        card.addView(text("How often the screen is redrawn. Lower saves battery. The game draws at "
+                + "most 50 frames a second; for bigger savings also turn on RuneLite's FPS Control "
+                + "plugin (it limits the game itself).", 12, MUTED), marginTop(dp(6)));
+
         card.addView(label("GPU (EXPERIMENTAL)"), marginTop(dp(16)));
         gpuChoice = segmented(new String[]{"Off", "On"}, i -> {
             prefs().edit().putBoolean("gpu", i == 1).apply();
@@ -295,6 +305,15 @@ public class MainActivity extends Activity {
         return getSharedPreferences("settings", MODE_PRIVATE);
     }
 
+    private static final String[] FPS_NAMES = {"20", "30", "50"};
+    private static final int[] FPS_VALUES = {20, 30, 50};
+
+    private int fpsIndex() {
+        int f = prefs().getInt("maxFps", JvmActivity.DEFAULT_MAX_FPS);
+        for (int i = 0; i < FPS_VALUES.length; i++) if (FPS_VALUES[i] == f) return i;
+        return 1;
+    }
+
     private int uiSizeIndex() {
         int h = prefs().getInt("screenHeight", JvmActivity.DEFAULT_SCREEN_HEIGHT);
         for (int i = 0; i < UI_SIZES.length; i++) if (UI_SIZES[i] == h) return i;
@@ -315,6 +334,7 @@ public class MainActivity extends Activity {
         select(sizeChoice, uiSizeIndex());
         select(scalingChoice, prefs().getBoolean("sharpScaling", false) ? 1 : 0);
         select(gpuChoice, gpu() ? 1 : 0);
+        select(fpsChoice, fpsIndex());
         JagexCredentials.Account active = JagexCredentials.active(this);
         int saved = JagexCredentials.list(this).size();
         if (active == null) {
@@ -336,7 +356,8 @@ public class MainActivity extends Activity {
                 .putExtra(JvmActivity.EXTRA_SCREEN_HEIGHT, UI_SIZES[uiSizeIndex()])
                 .putExtra(JvmActivity.EXTRA_MOBILE_LAYOUT, mobileLayout())
                 .putExtra(JvmActivity.EXTRA_GPU, gpu())
-                .putExtra(JvmActivity.EXTRA_SHARP_SCALING, prefs().getBoolean("sharpScaling", false)));
+                .putExtra(JvmActivity.EXTRA_SHARP_SCALING, prefs().getBoolean("sharpScaling", false))
+                .putExtra(JvmActivity.EXTRA_MAX_FPS, FPS_VALUES[fpsIndex()]));
     }
 
     // ------------------------------------------------------------ Jagex accounts

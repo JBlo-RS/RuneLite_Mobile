@@ -80,6 +80,8 @@ public final class ScreenCompositor {
     private static volatile int[] layout; // see layout()
     private static volatile boolean uiDirty = true;
     private static volatile boolean started;
+    /** True while the app is in the background: nobody sees the screen, so skip the work. */
+    private static volatile boolean paused;
     private static Overlay mainLayer;
     private static List<Rectangle> mainLayerKey;
     private static long lastFullRefresh, lastPrint;
@@ -88,6 +90,23 @@ public final class ScreenCompositor {
     private static Method screenRgb;
 
     private ScreenCompositor() {}
+
+    /**
+     * Called by the app when it goes to the background (true) or comes back (false). While
+     * paused, window images aren't refreshed, and keyboard focus is taken off the game so the
+     * client counts as unfocused: RuneLite's FPS Control plugin then applies its "unfocused"
+     * frame limit, if enabled. Focus comes back with the next tap on the game.
+     */
+    public static void setPaused(boolean p) {
+        paused = p;
+        System.out.println("rlm-compositor: " + (p ? "paused (app in background)" : "resumed"));
+        if (p) {
+            EventQueue.invokeLater(() ->
+                    java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().clearGlobalFocusOwner());
+        } else {
+            uiDirty = true;
+        }
+    }
 
     /** Starts refreshing window images. Call once AWT is up. */
     public static void start() {
@@ -163,6 +182,7 @@ public final class ScreenCompositor {
 
     /** Event thread. */
     private static void refresh() {
+        if (paused) return;
         List<Overlay> next = new ArrayList<>();
         int[] newLayout = null;
         // Cacio draws window decorations (title bar, close button) with Swing in a ProxyWindow

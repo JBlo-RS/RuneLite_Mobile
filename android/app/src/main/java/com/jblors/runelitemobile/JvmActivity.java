@@ -86,6 +86,9 @@ public class JvmActivity extends Activity implements SurfaceHolder.Callback {
     static final String EXTRA_GPU = "gpu";
     /** Intent extra: true = enlarge the game picture with nearest-neighbour (crisp) scaling. */
     static final String EXTRA_SHARP_SCALING = "sharpScaling";
+    /** Most frames per second the screen is redrawn (the game itself draws at most 50). */
+    static final String EXTRA_MAX_FPS = "maxFps";
+    static final int DEFAULT_MAX_FPS = 30;
 
     /** RuneLite's sidebar incl. its icon strip, and its title bar, in virtual px (measured). */
     private static final int RUNELITE_SIDEBAR_W = 274;
@@ -779,9 +782,20 @@ public class JvmActivity extends Activity implements SurfaceHolder.Callback {
         long windowStart = System.nanoTime();
         int frames = 0;
         boolean announced = false;
+        int maxFps = Math.max(10, Math.min(60, getIntent().getIntExtra(EXTRA_MAX_FPS, DEFAULT_MAX_FPS)));
+        long frameMs = 1000 / maxFps;
         while (rendering) {
             long t0 = System.nanoTime();
             SurfaceHolder holder = surface;
+            if (holder == null) {
+                // In the background (no surface): nothing to draw, check back now and then
+                try {
+                    Thread.sleep(250);
+                } catch (InterruptedException e) {
+                    return;
+                }
+                continue;
+            }
             if (holder != null && AwtBridge.isReady() && AwtBridge.renderFrame(frame)) {
                 if (!announced) {
                     announced = true;
@@ -852,9 +866,9 @@ public class JvmActivity extends Activity implements SurfaceHolder.Callback {
                 windowStart = now;
             }
             long spent = (System.nanoTime() - t0) / 1_000_000;
-            if (spent < 16) {
+            if (spent < frameMs) {
                 try {
-                    Thread.sleep(16 - spent);
+                    Thread.sleep(frameMs - spent);
                 } catch (InterruptedException e) {
                     return;
                 }
@@ -956,13 +970,16 @@ public class JvmActivity extends Activity implements SurfaceHolder.Callback {
     protected void onStart() {
         super.onStart();
         Sound.setMuted(false);
+        if (AwtBridge.isReady()) AwtBridge.setPaused(false);
     }
 
     @Override
     protected void onStop() {
         super.onStop();
-        // The JVM keeps running in the background; keep the game quiet there
+        // The JVM keeps running in the background; keep the game quiet there, and stop the
+        // screen work nobody can see (and let RuneLite treat the game as unfocused)
         Sound.setMuted(true);
+        if (AwtBridge.isReady()) AwtBridge.setPaused(true);
     }
 
     @Override

@@ -286,6 +286,21 @@ Java_com_jblors_runelitemobile_AwtBridge_jvmProperty(JNIEnv *aenv, jclass clazz,
     return result;
 }
 
+// com.jblors.rlm.ScreenCompositor.setPaused(paused): the app went to the background / came back
+JNIEXPORT void JNICALL
+Java_com_jblors_runelitemobile_AwtBridge_setPaused(JNIEnv *aenv, jclass clazz, jboolean paused) {
+    JNIEnv *jenv = jdk_env();
+    if (jenv == NULL) return;
+    jclass comp = (*jenv)->FindClass(jenv, "com/jblors/rlm/ScreenCompositor");
+    if (check_clear(jenv, "ScreenCompositor lookup") || comp == NULL) return;
+    jmethodID m = (*jenv)->GetStaticMethodID(jenv, comp, "setPaused", "(Z)V");
+    if (!check_clear(jenv, "ScreenCompositor.setPaused lookup") && m != NULL) {
+        (*jenv)->CallStaticVoidMethod(jenv, comp, m, paused);
+        check_clear(jenv, "ScreenCompositor.setPaused");
+    }
+    (*jenv)->DeleteLocalRef(jenv, comp);
+}
+
 // Installs com.jblors.rlm.WindowManager (maximizes resizable frames). Call once AWT is up.
 JNIEXPORT void JNICALL
 Java_com_jblors_runelitemobile_AwtBridge_installWindowManager(JNIEnv *aenv, jclass clazz) {
