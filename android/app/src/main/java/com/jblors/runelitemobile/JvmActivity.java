@@ -909,6 +909,9 @@ public class JvmActivity extends Activity implements SurfaceHolder.Callback {
                     append("plugins: " + LocalPlugins.installed(this));
                     applyJagexCredentials();
                     writeDevCredentialsFile();
+                    // DevLaunch checks bootstrap.json with the certificate inside the launcher jar
+                    File launcher = JreInstaller.copyAsset(this, "RuneLite.jar", new File(jars, "RuneLite.jar"));
+                    args.add("-Drlm.launcherJar=" + launcher.getAbsolutePath());
                     args.add("com.jblors.rlm.DevLaunch"); // on the boot class path (jvmhelper)
                 } else {
                     String jarName = MODE_RUNELITE.equals(mode) ? "RuneLite.jar" : "awtdemo.jar";

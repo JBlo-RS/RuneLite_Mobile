@@ -27,7 +27,7 @@ Run the stock RuneLite client on Android (ARM64), PojavLauncher-style:
 
 ## Trying the APK
 
-1. Download `apk/runelite-mobile-0.24.1-debug.apk` on the phone (ARM64, Android 8+)
+1. Download `apk/runelite-mobile-0.24.2-debug.apk` on the phone (ARM64, Android 8+)
    and install it. Allow installs from your browser/files app when asked.
 2. Open **RuneLite Mobile** and tap **Run JVM probe**. The first run unpacks the JRE,
    which takes a few seconds.
@@ -222,16 +222,19 @@ always sets one. **Dev mode** on the main screen therefore skips the launcher an
 `com.jblors.rlm.DevLaunch` (in `android/jvmhelper`), which does the launcher's last step
 itself:
 
-- reads `bootstrap.json` and picks this platform's artifacts with the launcher's rules;
-- checks the jars the launcher already downloaded against bootstrap's SHA-256 hashes;
+- reads `bootstrap.json`, checks its signature with the certificate inside the launcher
+  jar (as the launcher does), and picks this platform's artifacts with the launcher's rules;
+- downloads any jar that is missing or outdated, checked against bootstrap's SHA-256 hash,
+  so dev mode works on a fresh install without a normal launch first;
 - starts the client with `--developer-mode` and `-ea`.
 
-Run the normal launch once first so the jars exist. The launcher ships a trimmed
+The launcher ships a trimmed
 `runelite-api-*-runtime.jar` without the `gameval` classes the Developer Tools plugin
 needs. DevLaunch therefore downloads the full `runelite-api-*.jar` from repo.runelite.net,
 checks it against the repository's SHA-1, and uses it instead.
 
-DevLaunch does not check the signature on `bootstrap.json`; it relies on HTTPS. Imported
+If the signature can't be checked, DevLaunch downloads nothing and uses only jars that are
+already present. Imported
 Jagex credentials are also written to `~/.runelite/credentials.properties` in this mode.
 
 ## Building the APK

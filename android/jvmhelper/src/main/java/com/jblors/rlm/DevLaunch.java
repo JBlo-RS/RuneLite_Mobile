@@ -18,12 +18,15 @@ import javax.swing.UIManager;
  *
  * <p>RuneLite only enables --developer-mode when no launcher version is set, and the launcher
  * always sets one, so this does the launcher's final step itself: read bootstrap.json, select
- * this platform's artifacts with the same rules as the launcher, check the jars the launcher
- * already downloaded into ~/.runelite/repository2 against bootstrap's SHA-256 hashes, and
- * start net.runelite.client.RuneLite in a URLClassLoader like the launcher's REFLECT mode.
+ * this platform's artifacts with the same rules as the launcher, make sure each jar in
+ * ~/.runelite/repository2 matches bootstrap's SHA-256 hash, and start
+ * net.runelite.client.RuneLite in a URLClassLoader like the launcher's REFLECT mode.
  *
- * <p>The normal launch must have run once so the jars exist. Unlike the launcher, this does
- * not check bootstrap.json's signature (it is fetched over HTTPS from static.runelite.net).
+ * <p>Missing or outdated jars are downloaded, as the launcher does, so dev mode works without
+ * a normal launch first. Before anything is downloaded, bootstrap.json's signature is checked
+ * like the launcher does (SHA256withRSA against the runelite.crt inside the launcher jar, whose
+ * path the app passes as -Drlm.launcherJar). Without a verified bootstrap only jars that are
+ * already present are used.
  *
  * <p>The launcher ships a trimmed runelite-api-VERSION-runtime.jar without the gameval
  * constant classes, which the developer tools need. In developer mode the full
@@ -32,6 +35,7 @@ import javax.swing.UIManager;
  */
 public final class DevLaunch {
     private static final String BOOTSTRAP = "https://static.runelite.net/bootstrap.json";
+    private static final String BOOTSTRAP_SIG = BOOTSTRAP + ".sha256";
 
     private DevLaunch() {}
 
@@ -40,23 +44,47 @@ public final class DevLaunch {
         System.out.println("DevLaunch: fetching " + BOOTSTRAP);
         // HttpURLConnection, not java.net.http: this class is on the boot class path, and the
         // boot loader cannot see java.net.http (a platform-loader module)
-        java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new URL(BOOTSTRAP).openConnection();
-        conn.setConnectTimeout(20000);
-        conn.setReadTimeout(30000);
-        String body;
-        try (InputStream in = conn.getInputStream()) {
-            body = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
-        }
+        byte[] bootstrapBytes = fetchBytes(BOOTSTRAP);
+        String body = new String(bootstrapBytes, java.nio.charset.StandardCharsets.UTF_8);
+        boolean verified = verifyBootstrap(bootstrapBytes);
         @SuppressWarnings("unchecked")
         Map<String, Object> bootstrap = (Map<String, Object>) new Json(body).value();
         System.out.println("DevLaunch: client version " + bootstrap.get("version"));
 
         String os = System.getProperty("os.name"), arch = System.getProperty("os.arch");
-        List<URL> classpath = new ArrayList<>();
-        List<String> problems = new ArrayList<>();
+        repo.mkdirs();
+        List<Map<?, ?>> wanted = new ArrayList<>();
         for (Object o : (List<?>) bootstrap.get("artifacts")) {
             Map<?, ?> a = (Map<?, ?>) o;
-            if (!forThisPlatform(a.get("platform"), os, arch)) continue;
+            if (forThisPlatform(a.get("platform"), os, arch)) wanted.add(a);
+        }
+
+        // Download what's missing or outdated (only with a verified bootstrap)
+        List<Map<?, ?>> toDownload = new ArrayList<>();
+        for (Map<?, ?> a : wanted) {
+            File jar = new File(repo, (String) a.get("name"));
+            String want = (String) a.get("hash");
+            if (!jar.isFile() || (want != null && !want.equalsIgnoreCase(sha256(jar)))) toDownload.add(a);
+        }
+        if (!toDownload.isEmpty() && verified) {
+            System.out.println("DevLaunch: downloading " + toDownload.size() + " client file(s)");
+            int n = 0;
+            for (Map<?, ?> a : toDownload) {
+                n++;
+                String name = (String) a.get("name");
+                try {
+                    download(a, new File(repo, name), n, toDownload.size());
+                } catch (Exception e) {
+                    System.out.println("DevLaunch: download failed for " + name + ": " + e);
+                }
+            }
+        } else if (!toDownload.isEmpty()) {
+            System.out.println("DevLaunch: bootstrap signature not verified, so nothing will be downloaded");
+        }
+
+        List<URL> classpath = new ArrayList<>();
+        List<String> problems = new ArrayList<>();
+        for (Map<?, ?> a : wanted) {
             File jar = new File(repo, (String) a.get("name"));
             if (!jar.isFile()) {
                 problems.add("missing " + jar.getName());
@@ -80,7 +108,8 @@ public final class DevLaunch {
         }
         if (!problems.isEmpty()) {
             System.out.println("DevLaunch: cannot start, the client files are missing or out of date: " + problems);
-            System.out.println("DevLaunch: use the normal 'Launch RuneLite' once to download/update them, then retry.");
+            System.out.println("DevLaunch: check your internet connection and retry, or use the normal launch once to"
+                    + " download/update them.");
             System.exit(2);
         }
         System.out.println("DevLaunch: " + classpath.size() + " jars verified");
@@ -103,6 +132,72 @@ public final class DevLaunch {
             }
         }, "RuneLite");
         t.start();
+    }
+
+    /**
+     * Checks bootstrap.json against its signature the way the launcher does: SHA256withRSA with
+     * the runelite.crt certificate shipped in the launcher jar.
+     */
+    private static boolean verifyBootstrap(byte[] bootstrap) {
+        String launcherJar = System.getProperty("rlm.launcherJar");
+        if (launcherJar == null) {
+            System.out.println("DevLaunch: no launcher jar given, bootstrap signature not checked");
+            return false;
+        }
+        try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(launcherJar)) {
+            java.util.zip.ZipEntry e = zip.getEntry("net/runelite/launcher/runelite.crt");
+            if (e == null) throw new IllegalStateException("runelite.crt not in launcher jar");
+            java.security.cert.Certificate cert;
+            try (InputStream in = zip.getInputStream(e)) {
+                cert = java.security.cert.CertificateFactory.getInstance("X.509").generateCertificate(in);
+            }
+            byte[] sig = fetchBytes(BOOTSTRAP_SIG);
+            java.security.Signature s = java.security.Signature.getInstance("SHA256withRSA");
+            s.initVerify(cert);
+            s.update(bootstrap);
+            if (s.verify(sig)) {
+                System.out.println("DevLaunch: bootstrap signature verified");
+                return true;
+            }
+            System.out.println("DevLaunch: bootstrap signature does NOT match");
+            return false;
+        } catch (Exception ex) {
+            System.out.println("DevLaunch: unable to check bootstrap signature: " + ex);
+            return false;
+        }
+    }
+
+    /** Downloads one artifact to its place in the repository, checked against bootstrap's hash. */
+    private static void download(Map<?, ?> a, File jar, int n, int total) throws Exception {
+        String url = (String) a.get("path");
+        String want = (String) a.get("hash");
+        if (url == null || want == null) throw new IllegalStateException("no path/hash in bootstrap");
+        Object size = a.get("size");
+        System.out.println("DevLaunch: [" + n + "/" + total + "] " + jar.getName()
+                + (size instanceof Number ? " (" + (((Number) size).longValue() / 1024) + " KB)" : ""));
+        File tmp = new File(jar.getParentFile(), jar.getName() + ".part");
+        java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new URL(url).openConnection();
+        conn.setConnectTimeout(20000);
+        conn.setReadTimeout(60000);
+        try (InputStream in = conn.getInputStream()) {
+            Files.copy(in, tmp.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        }
+        if (!want.equalsIgnoreCase(sha256(tmp))) {
+            tmp.delete();
+            throw new IllegalStateException("hash mismatch after download");
+        }
+        Files.move(tmp.toPath(), jar.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    private static byte[] fetchBytes(String url) throws Exception {
+        // HttpURLConnection, not java.net.http: this class is on the boot class path, and the
+        // boot loader cannot see java.net.http (a platform-loader module)
+        java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new URL(url).openConnection();
+        conn.setConnectTimeout(20000);
+        conn.setReadTimeout(30000);
+        try (InputStream in = conn.getInputStream()) {
+            return in.readAllBytes();
+        }
     }
 
     /** Full runelite-api jar for the version, downloaded once; null if unavailable. */

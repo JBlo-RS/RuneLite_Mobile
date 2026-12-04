@@ -17,9 +17,10 @@ public final class Sidebar {
     private Sidebar() {}
 
     /**
-     * Opens RuneLite's sidebar if it is closed. The mobile layout keeps it open (off screen,
-     * shown by the slide-in panel) so the game canvas keeps the phone's shape; a closed sidebar
-     * makes the canvas wider and the phone shows black bars. Calls RuneLite's own
+     * Opens RuneLite's sidebar if it is closed, and selects a panel if none is. The mobile layout
+     * keeps it open with a panel showing (off screen, shown by the slide-in panel) so the game
+     * canvas keeps the phone's shape; a closed or collapsed sidebar makes the canvas wider and
+     * the phone shows black bars. Calls RuneLite's own
      * ClientUI.toggleSidebar(true, false), so ClientUI does its usual work (remembers it's open,
      * activates the panel). No key is sent: a sidebar hotkey (Ctrl+F11) that RuneLite didn't take
      * went on to the game, where F11 opens a tab (the emotes), every 2 s. Retries at most every 2 s.
@@ -27,22 +28,40 @@ public final class Sidebar {
     public static void ensureOpen() {
         EventQueue.invokeLater(() -> {
             JTabbedPane tabs = find();
-            if (tabs == null || tabs.isVisible()) return;
+            if (tabs == null) return;
+            if (tabs.isVisible() && tabs.getSelectedIndex() >= 0) return;
             long now = System.currentTimeMillis();
             if (now - lastOpenAttempt < 2000) return;
             lastOpenAttempt = now;
-            java.awt.Window w = javax.swing.SwingUtilities.getWindowAncestor(tabs);
-            String how;
-            try {
-                openWithClientUi(w);
-                how = "opened it through RuneLite";
-            } catch (ReflectiveOperationException | RuntimeException ex) {
-                // Last resort: show it ourselves (ClientUI's state catches up on its next toggle)
-                tabs.setVisible(true);
-                if (tabs.getParent() != null) tabs.getParent().revalidate();
-                how = "opened it directly (" + ex + ")";
+            if (!tabs.isVisible()) {
+                java.awt.Window w = javax.swing.SwingUtilities.getWindowAncestor(tabs);
+                String how;
+                try {
+                    openWithClientUi(w);
+                    how = "opened it through RuneLite";
+                } catch (ReflectiveOperationException | RuntimeException ex) {
+                    // Last resort: show it ourselves (ClientUI's state catches up on its next toggle)
+                    tabs.setVisible(true);
+                    if (tabs.getParent() != null) tabs.getParent().revalidate();
+                    how = "opened it directly (" + ex + ")";
+                }
+                System.out.println("rlm-sidebar: was closed, " + how + (tabs.isVisible() ? "" : ", but it's still closed"));
             }
-            System.out.println("rlm-sidebar: was closed, " + how + (tabs.isVisible() ? "" : ", but it's still closed"));
+            // RuneLite starts with no panel selected: the sidebar is then only its narrow icon
+            // strip, the game canvas is wider than the phone and shows black bars until a panel
+            // is opened. Select one (Configuration, as the first panel opening does) so the
+            // canvas has the phone's shape from the start.
+            if (tabs.isVisible() && tabs.getSelectedIndex() < 0 && tabs.getTabCount() > 0) {
+                int index = 0;
+                for (int i = 0; i < tabs.getTabCount(); i++) {
+                    if ("Configuration".equals(tabs.getToolTipTextAt(i))) {
+                        index = i;
+                        break;
+                    }
+                }
+                tabs.setSelectedIndex(index);
+                System.out.println("rlm-sidebar: no panel was selected, selected '" + tabs.getToolTipTextAt(index) + "'");
+            }
         });
     }
 
