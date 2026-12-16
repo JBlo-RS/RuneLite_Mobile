@@ -207,6 +207,11 @@ public final class AlphaV5Engine
         return lastPredictions.size();
     }
 
+    public LivePrediction getLivePrediction(int itemId)
+    {
+        return lastPredictions.get(itemId);
+    }
+
     public static long breakEvenSell(long costBasis, int itemId, Set<Integer> taxExempt)
     {
         if (costBasis <= 0L)

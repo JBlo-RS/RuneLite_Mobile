@@ -89,6 +89,11 @@ public final class GeChatboxHelper
         return promptValueFilled;
     }
 
+    public boolean isOwnPromptWidget(Widget w)
+    {
+        return w != null && activePromptWidgets.contains(w);
+    }
+
     public void clearPromptWidget()
     {
         for (Widget w : activePromptWidgets)

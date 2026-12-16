@@ -660,6 +660,9 @@ public class MainActivity extends Activity {
         more.addView(toolRow("BOS", TEXT_SEC, SURFACE_ALT,
                 "Share boss log", "Export Boss Helper fight details as text",
                 v -> shareBossLog()));
+        more.addView(toolRow("FC", GOLD, GOLD_TINT,
+                "Share FC price log", "Export Flipping Copilot vs GE Copilot price comparisons",
+                v -> shareFcComparisonLog()));
         more.addView(toolRow("GPU", BLUE, BLUE_TINT,
                 "GPU test", "Verify Vulkan/Zink OpenGL support on this device",
                 v -> launch(JvmActivity.MODE_GPU_TEST)));
@@ -1399,6 +1402,24 @@ public class MainActivity extends Activity {
                 .setType("text/plain")
                 .putExtra(Intent.EXTRA_SUBJECT, "RuneLite Mobile boss log")
                 .putExtra(Intent.EXTRA_TEXT, text), "Share boss log"));
+    }
+
+    /** Shares the GE Copilot vs Flipping Copilot price comparison JSONL file from tablet storage. */
+    private void shareFcComparisonLog() {
+        File f = LogProvider.fcLogFile(this);
+        if (!f.isFile() || f.length() == 0L) {
+            Toast.makeText(this, "No FC comparisons logged yet. Run Developer Mode with GE Copilot + "
+                    + "Flipping Copilot enabled first.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        Uri uri = LogProvider.fcLogUri();
+        Intent send = new Intent(Intent.ACTION_SEND)
+                .setType("text/plain")
+                .putExtra(Intent.EXTRA_SUBJECT, "GE Copilot FC comparison log")
+                .putExtra(Intent.EXTRA_STREAM, uri)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        send.setClipData(ClipData.newRawUri("fc_comparison_log", uri));
+        startActivity(Intent.createChooser(send, "Share FC price log"));
     }
 
     // ------------------------------------------------------------ UI primitives

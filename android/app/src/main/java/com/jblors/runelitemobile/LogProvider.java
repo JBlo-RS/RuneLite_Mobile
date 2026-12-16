@@ -19,13 +19,25 @@ import java.io.FileNotFoundException;
 public final class LogProvider extends ContentProvider {
     static final String AUTHORITY = "com.jblors.runelitemobile.logs";
     static final String NAME = "runelite-mobile-log.txt";
+    static final String FC_LOG_NAME = "fc_comparison_log.jsonl";
 
     static Uri uri() {
         return Uri.parse("content://" + AUTHORITY + "/" + NAME);
     }
 
-    private File file() {
-        return JvmActivity.logFile(getContext());
+    static Uri fcLogUri() {
+        return Uri.parse("content://" + AUTHORITY + "/" + FC_LOG_NAME);
+    }
+
+    static File fcLogFile(android.content.Context ctx) {
+        return new File(ctx.getFilesDir(), "home/.runelite/ge-copilot/" + FC_LOG_NAME);
+    }
+
+    private File fileFor(Uri uri) {
+        String seg = uri != null ? uri.getLastPathSegment() : null;
+        if (NAME.equals(seg)) return JvmActivity.logFile(getContext());
+        if (FC_LOG_NAME.equals(seg)) return fcLogFile(getContext());
+        return null;
     }
 
     @Override
@@ -35,8 +47,9 @@ public final class LogProvider extends ContentProvider {
 
     @Override
     public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
-        if (!NAME.equals(uri.getLastPathSegment())) throw new FileNotFoundException(uri.toString());
-        return ParcelFileDescriptor.open(file(), ParcelFileDescriptor.MODE_READ_ONLY);
+        File f = fileFor(uri);
+        if (f == null || !f.isFile()) throw new FileNotFoundException(String.valueOf(uri));
+        return ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY);
     }
 
     @Override
@@ -48,10 +61,12 @@ public final class LogProvider extends ContentProvider {
     public Cursor query(Uri uri, String[] projection, String selection, String[] args, String sort) {
         String[] cols = projection != null ? projection : new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE};
         MatrixCursor c = new MatrixCursor(cols);
+        File f = fileFor(uri);
+        String displayName = (uri != null && uri.getLastPathSegment() != null) ? uri.getLastPathSegment() : NAME;
         Object[] row = new Object[cols.length];
         for (int i = 0; i < cols.length; i++) {
-            if (OpenableColumns.DISPLAY_NAME.equals(cols[i])) row[i] = NAME;
-            else if (OpenableColumns.SIZE.equals(cols[i])) row[i] = file().length();
+            if (OpenableColumns.DISPLAY_NAME.equals(cols[i])) row[i] = displayName;
+            else if (OpenableColumns.SIZE.equals(cols[i])) row[i] = f != null ? f.length() : 0L;
         }
         c.addRow(row);
         return c;

@@ -167,6 +167,7 @@ public final class GeCopilotPanel extends PluginPanel
     private final JLabel valRoi = new JLabel("0.00%", SwingConstants.RIGHT);
     private final JLabel valGpHr = new JLabel("0 gp/hr", SwingConstants.RIGHT);
     private final JLabel valCashSlots = new JLabel("0 gp (8)", SwingConstants.RIGHT);
+    private final JLabel valFcSamples = new JLabel("0", SwingConstants.RIGHT);
 
     // Offers + Recent Flips
     private final JPanel offersPanel = new JPanel();
@@ -581,6 +582,7 @@ public final class GeCopilotPanel extends PluginPanel
         sec.add(kvRow("ROI:", valRoi, PROFIT_GREEN));
         sec.add(kvRow("Hourly profit:", valGpHr, PROFIT_GREEN));
         sec.add(kvRow("Cash / Slots:", valCashSlots, GOLD));
+        sec.add(kvRow("FC logged:", valFcSamples, new Color(158, 195, 255)));
         return sec;
     }
 
@@ -739,6 +741,11 @@ public final class GeCopilotPanel extends PluginPanel
                 updatingControls = false;
             }
         });
+    }
+
+    public void setFcSamplesLogged(int count)
+    {
+        SwingUtilities.invokeLater(() -> valFcSamples.setText(String.valueOf(Math.max(0, count))));
     }
 
     public void updateResult(AllocationResult res, List<OpenOffer> openOffers, long coins, int totalSlots)

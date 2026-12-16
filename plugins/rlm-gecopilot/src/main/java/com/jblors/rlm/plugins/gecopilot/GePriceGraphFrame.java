@@ -13,10 +13,15 @@ import java.awt.Font;
 import java.awt.FontMetrics;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
+import java.awt.GraphicsEnvironment;
 import java.awt.Insets;
+import java.awt.Point;
 import java.awt.Polygon;
+import java.awt.Rectangle;
 import java.awt.RenderingHints;
 import java.awt.Stroke;
+import java.awt.Toolkit;
+import java.awt.event.KeyEvent;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.awt.event.MouseMotionAdapter;
@@ -35,10 +40,13 @@ import javax.swing.Box;
 import javax.swing.BoxLayout;
 import javax.swing.ImageIcon;
 import javax.swing.JButton;
+import javax.swing.JComponent;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
+import javax.swing.JScrollPane;
 import javax.swing.JSeparator;
+import javax.swing.KeyStroke;
 import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
 import javax.swing.border.EmptyBorder;
@@ -161,15 +169,65 @@ public final class GePriceGraphFrame extends JFrame
         this.quantileModel = quantileModel;
 
         setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
-        setSize(980, 580);
-        setMinimumSize(new Dimension(740, 440));
-        setLocationRelativeTo(null);
         getContentPane().setBackground(BG_WINDOW);
         setLayout(new BorderLayout(0, 0));
 
         add(buildHeader(), BorderLayout.NORTH);
         add(canvas, BorderLayout.CENTER);
-        add(buildSidebar(), BorderLayout.EAST);
+        add(buildSidebarScroll(), BorderLayout.EAST);
+
+        getRootPane().registerKeyboardAction(
+            e -> closeGraph(),
+            KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0),
+            JComponent.WHEN_IN_FOCUSED_WINDOW
+        );
+        fitToScreen();
+    }
+
+    private void closeGraph()
+    {
+        setVisible(false);
+        dispose();
+    }
+
+    private Rectangle getScreenBounds()
+    {
+        try
+        {
+            Rectangle max = GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
+            if (max != null && max.width > 100 && max.height > 100)
+            {
+                return max;
+            }
+        }
+        catch (Throwable ignored)
+        {
+        }
+        Dimension scr = Toolkit.getDefaultToolkit().getScreenSize();
+        return new Rectangle(0, 0, Math.max(640, scr.width), Math.max(400, scr.height));
+    }
+
+    private boolean isCompactScreen()
+    {
+        Rectangle b = getScreenBounds();
+        return b.width <= 1350 || b.height <= 820;
+    }
+
+    private void fitToScreen()
+    {
+        Rectangle bounds = getScreenBounds();
+        boolean compact = bounds.width <= 1350 || bounds.height <= 820;
+        int maxW = Math.max(420, bounds.width - 36);
+        int maxH = Math.max(280, bounds.height - 44);
+        int targetW = compact ? Math.min((int) (bounds.width * 0.80), 820) : 980;
+        int targetH = compact ? Math.min((int) (bounds.height * 0.78), 470) : 580;
+        int w = Math.max(420, Math.min(targetW, maxW));
+        int h = Math.max(280, Math.min(targetH, maxH));
+        setMinimumSize(new Dimension(Math.min(420, w), Math.min(280, h)));
+        setSize(w, h);
+        int x = bounds.x + Math.max(0, (bounds.width - w) / 2);
+        int y = bounds.y + Math.max(0, (bounds.height - h) / 2);
+        setLocation(x, y);
     }
 
     public void showItem(
@@ -209,6 +267,7 @@ public final class GePriceGraphFrame extends JFrame
             loadItemIcon(itemId);
             updateSidebarStatic();
 
+            fitToScreen();
             if (!isVisible())
             {
                 setVisible(true);
@@ -221,17 +280,45 @@ public final class GePriceGraphFrame extends JFrame
 
     private JPanel buildHeader()
     {
-        JPanel top = new JPanel(new BorderLayout(10, 0));
-        top.setBackground(BG_PANEL);
-        top.setBorder(BorderFactory.createCompoundBorder(
+        boolean compact = isCompactScreen();
+        JPanel outer = new JPanel();
+        outer.setLayout(new BoxLayout(outer, BoxLayout.Y_AXIS));
+        outer.setBackground(BG_PANEL);
+        outer.setBorder(BorderFactory.createCompoundBorder(
             BorderFactory.createMatteBorder(0, 0, 1, 0, BORDER_COL),
-            new EmptyBorder(8, 12, 8, 12)
+            new EmptyBorder(compact ? 5 : 8, 10, compact ? 5 : 8, 10)
         ));
 
-        JPanel left = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+        // Allow dragging the window by its header bar (essential on mobile/tablet touchscreens)
+        final Point[] dragOffset = new Point[1];
+        outer.addMouseListener(new MouseAdapter()
+        {
+            @Override
+            public void mousePressed(MouseEvent e)
+            {
+                dragOffset[0] = e.getPoint();
+            }
+        });
+        outer.addMouseMotionListener(new MouseMotionAdapter()
+        {
+            @Override
+            public void mouseDragged(MouseEvent e)
+            {
+                if (dragOffset[0] == null) return;
+                Rectangle b = getScreenBounds();
+                Point loc = getLocation();
+                int nx = loc.x + e.getX() - dragOffset[0].x;
+                int ny = loc.y + e.getY() - dragOffset[0].y;
+                nx = Math.max(b.x, Math.min(nx, b.x + Math.max(0, b.width - getWidth())));
+                ny = Math.max(b.y, Math.min(ny, b.y + Math.max(0, b.height - getHeight())));
+                setLocation(nx, ny);
+            }
+        });
+
+        JPanel left = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
         left.setOpaque(false);
-        headerIcon.setPreferredSize(new Dimension(28, 24));
-        headerTitle.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 15));
+        headerIcon.setPreferredSize(new Dimension(26, 22));
+        headerTitle.setFont(new Font(Font.SANS_SERIF, Font.BOLD, compact ? 13 : 15));
         headerTitle.setForeground(TEXT_MAIN);
         headerStatus.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 11));
         headerStatus.setForeground(TEXT_MUTED);
@@ -239,8 +326,8 @@ public final class GePriceGraphFrame extends JFrame
         left.add(headerTitle);
         left.add(headerStatus);
 
-        JPanel right = new JPanel(new FlowLayout(FlowLayout.RIGHT, 4, 0));
-        right.setOpaque(false);
+        JPanel controls = new JPanel(new FlowLayout(compact ? FlowLayout.LEFT : FlowLayout.RIGHT, 4, 0));
+        controls.setOpaque(false);
 
         // Toggleable 24h technical indicators (SMA, EMA, Bollinger Bands ±2σ, VWAP)
         smaToggle.setToolTipText("24h Moving Average (SMA)");
@@ -251,29 +338,71 @@ public final class GePriceGraphFrame extends JFrame
         emaToggle.addActionListener(e -> { canvas.toggleEma(); updateIndicatorStyles(); });
         bbToggle.addActionListener(e -> { canvas.toggleBollinger(); updateIndicatorStyles(); });
         vwapToggle.addActionListener(e -> { canvas.toggleVwap(); updateIndicatorStyles(); });
-        right.add(smaToggle);
-        right.add(emaToggle);
-        right.add(bbToggle);
-        right.add(vwapToggle);
-        right.add(Box.createHorizontalStrut(6));
+        controls.add(smaToggle);
+        controls.add(emaToggle);
+        controls.add(bbToggle);
+        controls.add(vwapToggle);
+        controls.add(Box.createHorizontalStrut(4));
 
         for (RangePreset rp : RangePreset.values())
         {
             JButton btn = makeBtn(rp.label);
             btn.addActionListener(e -> loadRange(rp, false));
             rangeButtons.put(rp, btn);
-            right.add(btn);
+            controls.add(btn);
         }
         JButton refreshBtn = makeBtn("Refresh");
         refreshBtn.addActionListener(e -> loadRange(activeRange, true));
-        right.add(Box.createHorizontalStrut(4));
-        right.add(refreshBtn);
+        controls.add(Box.createHorizontalStrut(4));
+        controls.add(refreshBtn);
 
-        top.add(left, BorderLayout.WEST);
-        top.add(right, BorderLayout.EAST);
+        // Always-visible Close button pinned to top-right so you can NEVER get trapped on tablet/mobile
+        JButton closeBtn = makeBtn("X Close");
+        closeBtn.setBackground(new Color(195, 52, 48));
+        closeBtn.setForeground(Color.WHITE);
+        closeBtn.setMargin(new Insets(4, 10, 4, 10));
+        closeBtn.addActionListener(e -> closeGraph());
+
+        if (compact)
+        {
+            JPanel row1 = new JPanel(new BorderLayout(6, 0));
+            row1.setOpaque(false);
+            row1.add(left, BorderLayout.CENTER);
+            row1.add(closeBtn, BorderLayout.EAST);
+            outer.add(row1);
+            outer.add(Box.createVerticalStrut(4));
+            outer.add(controls);
+        }
+        else
+        {
+            JPanel row1 = new JPanel(new BorderLayout(8, 0));
+            row1.setOpaque(false);
+            controls.add(Box.createHorizontalStrut(6));
+            controls.add(closeBtn);
+            row1.add(left, BorderLayout.WEST);
+            row1.add(controls, BorderLayout.EAST);
+            outer.add(row1);
+        }
+
         updateRangeStyles();
         updateIndicatorStyles();
-        return top;
+        return outer;
+    }
+
+    private JScrollPane buildSidebarScroll()
+    {
+        JPanel side = buildSidebar();
+        JScrollPane sp = new JScrollPane(
+            side,
+            JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED,
+            JScrollPane.HORIZONTAL_SCROLLBAR_NEVER
+        );
+        sp.setBorder(BorderFactory.createMatteBorder(0, 1, 0, 0, BORDER_COL));
+        sp.getViewport().setBackground(BG_SIDEBAR);
+        int sideW = isCompactScreen() ? 190 : 228;
+        sp.setPreferredSize(new Dimension(sideW, 0));
+        sp.getVerticalScrollBar().setUnitIncrement(16);
+        return sp;
     }
 
     private void updateIndicatorStyles()
@@ -295,11 +424,7 @@ public final class GePriceGraphFrame extends JFrame
         JPanel side = new JPanel();
         side.setLayout(new BoxLayout(side, BoxLayout.Y_AXIS));
         side.setBackground(BG_SIDEBAR);
-        side.setPreferredSize(new Dimension(226, 0));
-        side.setBorder(BorderFactory.createCompoundBorder(
-            BorderFactory.createMatteBorder(0, 1, 0, 0, BORDER_COL),
-            new EmptyBorder(12, 12, 12, 12)
-        ));
+        side.setBorder(new EmptyBorder(10, 10, 10, 10));
 
         JPanel head = new JPanel(new BorderLayout(8, 0));
         head.setOpaque(false);

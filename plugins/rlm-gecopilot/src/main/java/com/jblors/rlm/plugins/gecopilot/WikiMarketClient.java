@@ -128,6 +128,23 @@ public final class WikiMarketClient
         return (m != null && m.name != null) ? m.name : ("Item #" + itemId);
     }
 
+    public int findItemIdByName(String itemName)
+    {
+        if (itemName == null || itemName.trim().isEmpty())
+        {
+            return -1;
+        }
+        String needle = itemName.trim();
+        for (ItemMapping m : mappings.values())
+        {
+            if (m != null && m.name != null && m.name.equalsIgnoreCase(needle))
+            {
+                return m.id;
+            }
+        }
+        return -1;
+    }
+
     public void loadCachedMappings(List<ItemMapping> cached, long savedAt)
     {
         if (cached == null || cached.isEmpty())

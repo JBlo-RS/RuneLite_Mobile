@@ -45,7 +45,9 @@ import net.runelite.api.Menu;
 import net.runelite.api.MenuAction;
 import net.runelite.api.MenuEntry;
 import net.runelite.api.WorldType;
+import net.runelite.api.events.ChatMessage;
 import net.runelite.api.events.GameStateChanged;
+import net.runelite.api.events.GameTick;
 import net.runelite.api.events.GrandExchangeOfferChanged;
 import net.runelite.api.events.ItemContainerChanged;
 import net.runelite.api.events.MenuOpened;
@@ -123,6 +125,7 @@ public final class GeCopilotPlugin extends Plugin
     private GeChatboxHelper chatboxHelper;
     private PredictionAccuracyTracker accuracyTracker;
     private AlphaV5Engine alphaV5Engine;
+    private FcComparisonLogger fcComparisonLogger;
 
     private GeCopilotPanel panel;
     private GePriceGraphFrame priceGraphFrame;
@@ -180,6 +183,7 @@ public final class GeCopilotPlugin extends Plugin
         chatboxHelper = new GeChatboxHelper(client);
         accuracyTracker = new PredictionAccuracyTracker(dataDir, riskEngine.getTaxExempt());
         alphaV5Engine = AlphaV5Engine.loadDefault(riskEngine.getTaxExempt());
+        fcComparisonLogger = new FcComparisonLogger(dataDir, gson);
         sessionStartEpochSec = Instant.now().getEpochSecond();
 
         panel = new GeCopilotPanel(itemManager, new GeCopilotPanel.Callbacks()
@@ -268,6 +272,7 @@ public final class GeCopilotPlugin extends Plugin
             }
         });
         syncPanelModes();
+        panel.setFcSamplesLogged(fcComparisonLogger.getTotalLogged());
 
         BufferedImage icon = ImageUtil.loadImageResource(getClass(), "icon.png");
         navButton = NavigationButton.builder()
@@ -350,6 +355,7 @@ public final class GeCopilotPlugin extends Plugin
         loggedIn = false;
         syncInFlight.set(false);
         enrichInFlight.set(false);
+        fcComparisonLogger = null;
     }
 
     @Subscribe
@@ -403,6 +409,7 @@ public final class GeCopilotPlugin extends Plugin
             return;
         }
         syncPanelModes();
+        panel.setFcSamplesLogged(fcComparisonLogger.getTotalLogged());
         if (!config.includeBankItems())
         {
             cachedBank.clear();
@@ -438,6 +445,81 @@ public final class GeCopilotPlugin extends Plugin
         else
         {
             chatboxHelper.clearPromptWidget();
+        }
+    }
+
+    @Subscribe
+    public void onGameTick(GameTick event)
+    {
+        if (fcComparisonLogger == null || client == null)
+        {
+            return;
+        }
+        int inputType = client.getVarcIntValue(VarClientID.MESLAYERMODE);
+        if (inputType != GeChatboxHelper.INPUT_TYPE_INT && inputType != GeChatboxHelper.INPUT_TYPE_LONG)
+        {
+            return;
+        }
+        FcComparisonLogger.WidgetObservation obs = FcComparisonLogger.scanOpenPricePrompt(client, chatboxHelper);
+        if (obs != null)
+        {
+            logFcComparisonAsync("chatbox_widget", obs.itemId, obs.side, obs.price, null, obs.rawText);
+        }
+    }
+
+    @Subscribe
+    public void onChatMessage(ChatMessage event)
+    {
+        if (fcComparisonLogger == null || event == null)
+        {
+            return;
+        }
+        FcComparisonLogger.ChatObservation obs = FcComparisonLogger.parseChatSuggestion(event.getMessage());
+        if (obs == null || worker == null || worker.isShutdown())
+        {
+            return;
+        }
+        worker.execute(() -> {
+            if (wikiClient == null) return;
+            int itemId = wikiClient.findItemIdByName(obs.itemName);
+            if (itemId > 0)
+            {
+                recordFcComparisonOnWorker("chat_message", itemId, obs.side, obs.price, obs.qty, obs.rawText);
+            }
+        });
+    }
+
+    private void logFcComparisonAsync(String source, int itemId, String side, long fcPrice, Long fcQty, String rawText)
+    {
+        if (worker == null || worker.isShutdown() || fcComparisonLogger == null)
+        {
+            return;
+        }
+        worker.execute(() -> recordFcComparisonOnWorker(source, itemId, side, fcPrice, fcQty, rawText));
+    }
+
+    private void recordFcComparisonOnWorker(String source, int itemId, String side, long fcPrice, Long fcQty, String rawText)
+    {
+        FcComparisonLogger logger = fcComparisonLogger;
+        if (logger == null) return;
+        int count = logger.recordComparison(
+            source,
+            itemId,
+            side,
+            fcPrice,
+            fcQty,
+            rawText,
+            config != null ? config.adjustMode().minutes : 30,
+            config != null ? config.riskProfile().name() : "MEDIUM",
+            wikiClient,
+            alphaV5Engine,
+            flipEngine,
+            riskEngine,
+            riskEngine != null ? riskEngine.getTaxExempt() : GeMaths.getTaxExemptIds()
+        );
+        if (count > 0 && panel != null)
+        {
+            panel.setFcSamplesLogged(count);
         }
     }
 
