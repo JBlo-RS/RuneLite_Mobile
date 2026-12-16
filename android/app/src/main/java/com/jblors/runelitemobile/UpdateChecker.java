@@ -32,6 +32,9 @@ public final class UpdateChecker {
     public static final String BRANCH = "jagex-accounts";
     public static final String REPO_URL = "https://github.com/" + REPO_OWNER + "/" + REPO_NAME + "/tree/" + BRANCH;
     public static final String ACTIONS_URL = "https://github.com/" + REPO_OWNER + "/" + REPO_NAME + "/actions/workflows/build-apk.yml";
+    public static final String RELEASES_LATEST_WEB_URL = "https://github.com/" + REPO_OWNER + "/" + REPO_NAME + "/releases/latest";
+    private static final String RELEASE_DOWNLOAD_PREFIX = "https://github.com/" + REPO_OWNER + "/" + REPO_NAME + "/releases/download/";
+    private static final String RELEASE_TAG_PREFIX = "https://github.com/" + REPO_OWNER + "/" + REPO_NAME + "/releases/tag/";
 
     private static final String API_BASE = "https://api.github.com/repos/" + REPO_OWNER + "/" + REPO_NAME;
     private static final String RAW_GRADLE_URL =
@@ -106,7 +109,7 @@ public final class UpdateChecker {
         List<String> changes = new ArrayList<>();
         String firstError = null;
 
-        // 1. Primary: read versionName directly from build.gradle.kts on jagex-accounts
+        // 1. Primary (0 API quota): read versionName from build.gradle.kts on jagex-accounts
         try {
             String gradleText = httpGet(RAW_GRADLE_URL);
             String ver = extractGradleVersion(gradleText);
@@ -119,88 +122,100 @@ public final class UpdateChecker {
             firstError = e.getMessage();
         }
 
-        // 2. Locate the latest successful GitHub Actions APK build run on jagex-accounts
-        try {
-            String runsJson = httpGet(API_BASE + "/actions/workflows/build-apk.yml/runs?branch=" + BRANCH + "&status=success&per_page=1");
-            Object parsed = JsonMini.parse(runsJson);
-            if (parsed instanceof Map<?, ?>) {
-                Object runsObj = ((Map<?, ?>) parsed).get("workflow_runs");
-                if (runsObj instanceof List<?> && !((List<?>) runsObj).isEmpty()) {
-                    Object first = ((List<?>) runsObj).get(0);
-                    if (first instanceof Map<?, ?>) {
-                        String runUrl = asString(((Map<?, ?>) first).get("html_url"));
-                        if (runUrl != null && !runUrl.isEmpty()) {
-                            bestDownloadUrl = runUrl;
-                            bestPageUrl = runUrl;
-                            bestIsDirectApk = false;
-                        }
-                    }
-                }
+        // 2. Zero-API-quota direct Release APK probe:
+        //    build-apk.yml publishes runelite-mobile-v<ver>.apk under tag v<ver> on github.com
+        //    (never hits api.github.com's 60 req/hr unauthenticated rate limit).
+        if (bestVersion != null) {
+            String tag = "v" + bestVersion;
+            String apkName = "runelite-mobile-" + tag + ".apk";
+            String directUrl = RELEASE_DOWNLOAD_PREFIX + tag + "/" + apkName;
+            long len = probeDirectApkSize(directUrl);
+            if (len > 1024L) {
+                bestApkName = apkName;
+                bestApkSize = len;
+                bestDownloadUrl = directUrl;
+                bestIsDirectApk = true;
+                bestPageUrl = RELEASE_TAG_PREFIX + tag;
             }
-        } catch (IOException e) {
-            if (firstError == null) firstError = e.getMessage();
         }
 
-        // 3. Check GitHub Releases (/releases/latest) in case a direct release APK is published
-        try {
-            String relJson = httpGet(API_BASE + "/releases/latest");
-            Object parsed = JsonMini.parse(relJson);
-            if (parsed instanceof Map<?, ?>) {
-                Map<?, ?> rel = (Map<?, ?>) parsed;
-                String tag = normalizeVersion(asString(rel.get("tag_name")));
-                if (tag != null && (bestVersion == null || compareVersions(tag, bestVersion) >= 0)) {
-                    String html = asString(rel.get("html_url"));
-                    Object assetsObj = rel.get("assets");
-                    if (assetsObj instanceof List<?>) {
-                        for (Object a : (List<?>) assetsObj) {
-                            if (!(a instanceof Map<?, ?>)) continue;
-                            Map<?, ?> asset = (Map<?, ?>) a;
-                            String aName = asString(asset.get("name"));
-                            if (aName != null && aName.toLowerCase(Locale.ROOT).endsWith(".apk")) {
-                                bestVersion = tag;
-                                bestApkName = aName;
-                                bestApkSize = asLong(asset.get("size"), 0L);
-                                bestDownloadUrl = asString(asset.get("browser_download_url"));
-                                bestIsDirectApk = true;
-                                if (html != null && !html.isEmpty()) bestPageUrl = html;
-                                break;
+        // 3. Zero-API-quota fallback: follow github.com/releases/latest redirect to find latest published tag
+        if (!bestIsDirectApk) {
+            String latestTag = resolveLatestReleaseTagWeb();
+            String latestTagVer = normalizeVersion(latestTag);
+            if (latestTagVer != null && (bestVersion == null || compareVersions(latestTagVer, bestVersion) >= 0)) {
+                String tag = "v" + latestTagVer;
+                String apkName = "runelite-mobile-" + tag + ".apk";
+                String directUrl = RELEASE_DOWNLOAD_PREFIX + tag + "/" + apkName;
+                long len = probeDirectApkSize(directUrl);
+                if (len > 1024L) {
+                    bestVersion = latestTagVer;
+                    bestApkName = apkName;
+                    bestApkSize = len;
+                    bestDownloadUrl = directUrl;
+                    bestIsDirectApk = true;
+                    bestPageUrl = RELEASE_TAG_PREFIX + tag;
+                }
+            }
+        }
+
+        // 4. Only fall back to GitHub API endpoints when direct Release APK was not found
+        if (!bestIsDirectApk) {
+            try {
+                String relJson = httpGet(API_BASE + "/releases/latest");
+                Object parsed = JsonMini.parse(relJson);
+                if (parsed instanceof Map<?, ?>) {
+                    Map<?, ?> rel = (Map<?, ?>) parsed;
+                    String tag = normalizeVersion(asString(rel.get("tag_name")));
+                    if (tag != null && (bestVersion == null || compareVersions(tag, bestVersion) >= 0)) {
+                        String html = asString(rel.get("html_url"));
+                        Object assetsObj = rel.get("assets");
+                        if (assetsObj instanceof List<?>) {
+                            for (Object a : (List<?>) assetsObj) {
+                                if (!(a instanceof Map<?, ?>)) continue;
+                                Map<?, ?> asset = (Map<?, ?>) a;
+                                String aName = asString(asset.get("name"));
+                                if (aName != null && aName.toLowerCase(Locale.ROOT).endsWith(".apk")) {
+                                    bestVersion = tag;
+                                    bestApkName = aName;
+                                    bestApkSize = asLong(asset.get("size"), 0L);
+                                    bestDownloadUrl = asString(asset.get("browser_download_url"));
+                                    bestIsDirectApk = true;
+                                    if (html != null && !html.isEmpty()) bestPageUrl = html;
+                                    break;
+                                }
                             }
                         }
                     }
                 }
+            } catch (IOException ignored) {
             }
-        } catch (IOException ignored) {
-            // 404 is expected when builds are distributed via GitHub Actions artifacts
         }
 
-        // 4. Fallback: check /apk folder if it has a version >= bestVersion
-        try {
-            String apkJson = httpGet(API_BASE + "/contents/apk?ref=" + BRANCH);
-            Object parsed = JsonMini.parse(apkJson);
-            if (parsed instanceof List<?>) {
-                for (Object item : (List<?>) parsed) {
-                    if (!(item instanceof Map<?, ?>)) continue;
-                    Map<?, ?> obj = (Map<?, ?>) item;
-                    String name = asString(obj.get("name"));
-                    if (name == null || !name.toLowerCase(Locale.ROOT).endsWith(".apk")) continue;
-                    String ver = extractApkVersion(name);
-                    if (ver == null) continue;
-                    if (bestVersion == null || compareVersions(ver, bestVersion) > 0
-                            || (compareVersions(ver, bestVersion) == 0 && !bestIsDirectApk)) {
-                        bestVersion = ver;
-                        bestApkName = name;
-                        bestApkSize = asLong(obj.get("size"), 0L);
-                        bestDownloadUrl = asString(obj.get("download_url"));
-                        bestIsDirectApk = true;
-                        String html = asString(obj.get("html_url"));
-                        if (html != null && !html.isEmpty()) bestPageUrl = html;
+        if (!bestIsDirectApk) {
+            try {
+                String runsJson = httpGet(API_BASE + "/actions/workflows/build-apk.yml/runs?branch=" + BRANCH + "&status=success&per_page=1");
+                Object parsed = JsonMini.parse(runsJson);
+                if (parsed instanceof Map<?, ?>) {
+                    Object runsObj = ((Map<?, ?>) parsed).get("workflow_runs");
+                    if (runsObj instanceof List<?> && !((List<?>) runsObj).isEmpty()) {
+                        Object first = ((List<?>) runsObj).get(0);
+                        if (first instanceof Map<?, ?>) {
+                            String runUrl = asString(((Map<?, ?>) first).get("html_url"));
+                            if (runUrl != null && !runUrl.isEmpty()) {
+                                bestDownloadUrl = runUrl;
+                                bestPageUrl = runUrl;
+                                bestIsDirectApk = false;
+                            }
+                        }
                     }
                 }
+            } catch (IOException e) {
+                if (firstError == null) firstError = e.getMessage();
             }
-        } catch (IOException ignored) {
         }
 
-        // 5. Fetch latest 5 commits on jagex-accounts for changelog & version fallback
+        // 5. Optional best-effort changelog (1 API call; ignored cleanly if rate-limited)
         try {
             String commitsJson = httpGet(API_BASE + "/commits?sha=" + BRANCH + "&per_page=5");
             Object parsed = JsonMini.parse(commitsJson);
@@ -234,8 +249,8 @@ public final class UpdateChecker {
                     }
                 }
             }
-        } catch (IOException e) {
-            if (firstError == null) firstError = e.getMessage();
+        } catch (IOException ignored) {
+            // Optional changelog only; never fail a working direct-APK update check on API rate limit
         }
 
         if (bestVersion == null && latestSha == null) {
@@ -312,6 +327,73 @@ public final class UpdateChecker {
     public static String formatSizeMb(long bytes) {
         if (bytes <= 0L) return "";
         return String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0));
+    }
+
+    /**
+     * Checks whether a direct GitHub Release APK exists via HTTP HEAD (following cross-host redirects
+     * to release-assets.githubusercontent.com). Uses zero GitHub REST API quota.
+     * Returns file size in bytes, or -1 if not found.
+     */
+    private static long probeDirectApkSize(String urlStr) {
+        try {
+            URL current = new URL(urlStr);
+            for (int hop = 0; hop < 8; hop++) {
+                HttpURLConnection conn = (HttpURLConnection) current.openConnection();
+                conn.setInstanceFollowRedirects(false);
+                conn.setRequestMethod("HEAD");
+                conn.setConnectTimeout(TIMEOUT_MS);
+                conn.setReadTimeout(TIMEOUT_MS);
+                conn.setRequestProperty("User-Agent", USER_AGENT);
+                try {
+                    int code = conn.getResponseCode();
+                    if (code == HttpURLConnection.HTTP_MOVED_PERM
+                            || code == HttpURLConnection.HTTP_MOVED_TEMP
+                            || code == HttpURLConnection.HTTP_SEE_OTHER
+                            || code == 307 || code == 308) {
+                        String loc = conn.getHeaderField("Location");
+                        if (loc == null || loc.isEmpty()) return -1L;
+                        current = new URL(current, loc);
+                        continue;
+                    }
+                    if (code >= 200 && code < 300) {
+                        long len = conn.getContentLengthLong();
+                        return len > 0L ? len : 2048L;
+                    }
+                    return -1L;
+                } finally {
+                    conn.disconnect();
+                }
+            }
+        } catch (IOException ignored) {
+        }
+        return -1L;
+    }
+
+    /** Follows github.com/.../releases/latest redirect (zero API quota) to read the latest tag name. */
+    private static String resolveLatestReleaseTagWeb() {
+        try {
+            HttpURLConnection conn = (HttpURLConnection) new URL(RELEASES_LATEST_WEB_URL).openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setRequestMethod("HEAD");
+            conn.setConnectTimeout(TIMEOUT_MS);
+            conn.setReadTimeout(TIMEOUT_MS);
+            conn.setRequestProperty("User-Agent", USER_AGENT);
+            try {
+                int code = conn.getResponseCode();
+                if (code == HttpURLConnection.HTTP_MOVED_PERM || code == HttpURLConnection.HTTP_MOVED_TEMP
+                        || code == HttpURLConnection.HTTP_SEE_OTHER || code == 307 || code == 308) {
+                    String loc = conn.getHeaderField("Location");
+                    if (loc != null) {
+                        int idx = loc.lastIndexOf("/tag/");
+                        if (idx >= 0) return loc.substring(idx + 5);
+                    }
+                }
+            } finally {
+                conn.disconnect();
+            }
+        } catch (IOException ignored) {
+        }
+        return null;
     }
 
     private static String httpGet(String urlStr) throws IOException {
