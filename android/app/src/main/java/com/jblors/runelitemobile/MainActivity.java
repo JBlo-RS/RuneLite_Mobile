@@ -566,7 +566,7 @@ public class MainActivity extends Activity {
         TextView heading = text("Display & Performance", 15, TEXT);
         heading.setTypeface(Typeface.DEFAULT_BOLD);
         card.addView(heading);
-        card.addView(divider(), marginTop(dp(12)));
+        card.addView(divider(dp(12)));
 
         card.addView(label("LAYOUT"), marginTop(dp(12)));
         layoutChoice = segmented(new String[]{"Mobile", "Classic"}, i -> {
@@ -678,7 +678,7 @@ public class MainActivity extends Activity {
                          String title, String hint, View.OnClickListener onClick) {
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.VERTICAL);
-        wrap.addView(divider());
+        wrap.addView(divider(0));
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -1458,10 +1458,12 @@ public class MainActivity extends Activity {
         return c;
     }
 
-    private View divider() {
+    private View divider(int topMarginPx) {
         View line = new View(this);
         line.setBackgroundColor(BORDER_SUBTLE);
-        line.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1));
+        lp.topMargin = topMarginPx;
+        line.setLayoutParams(lp);
         return line;
     }
 
