@@ -19,6 +19,7 @@ import java.io.FileNotFoundException;
 public final class LogProvider extends ContentProvider {
     static final String AUTHORITY = "com.jblors.runelitemobile.logs";
     static final String NAME = "runelite-mobile-log.txt";
+    /** Flipping Copilot vs GE Copilot comparison log exported from Tools & Diagnostics. */
     static final String FC_LOG_NAME = "fc_comparison_log.jsonl";
 
     static Uri uri() {
