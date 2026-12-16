@@ -16,6 +16,7 @@ import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
@@ -25,6 +26,7 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -40,15 +42,16 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * Modern launch screen for RuneLite Mobile:
- * quick Play & Developer Mode actions, live profile & plugin status,
- * one-tap performance presets, refined segmented settings, auto-update banner,
- * and expandable diagnostics tools.
+ * Modern responsive launch screen for RuneLite Mobile:
+ * full-width 2-column dashboard on tablets (single column on phones),
+ * quick Play / Developer Mode / Local Plugins hub, active Jagex account card,
+ * clean non-redundant Display & Performance controls, and 1-tap in-app APK updates.
  */
 public class MainActivity extends Activity {
     private static final int REQ_IMPORT_CREDENTIALS = 1;
     private static final int REQ_IMPORT_PLUGIN = 2;
     private static final int REQ_JAGEX_LOGIN = 3;
+    private static final int REQ_INSTALL_PACKAGES = 4;
 
     // Height of the game's virtual screen: higher = sharper picture, smaller buttons and text
     private static final int[] UI_SIZES = {1080, 900, 720, 630, 540};
@@ -56,7 +59,6 @@ public class MainActivity extends Activity {
     private static final String[] FPS_NAMES = {"20 FPS", "30 FPS", "50 FPS"};
     private static final int[] FPS_VALUES = {20, 30, 50};
 
-    private static final String[] PRESET_NAMES = {"Battery", "Balanced", "Tablet HD"};
     private static final long AUTO_UPDATE_INTERVAL_MS = 15L * 60L * 1000L;
 
     // Modern Obsidian + RuneLite Gold palette
@@ -73,7 +75,6 @@ public class MainActivity extends Activity {
     private static final int GOLD_BORDER = 0x88F2A922;
 
     private static final int GREEN = 0xFF2ED573;
-    private static final int GREEN_TINT = 0x222ED573;
     private static final int BLUE = 0xFF53A8FF;
     private static final int BLUE_TINT = 0x2253A8FF;
 
@@ -91,6 +92,7 @@ public class MainActivity extends Activity {
     private LinearLayout updateBanner;
     private TextView updateBannerTitle;
     private TextView updateBannerSub;
+    private TextView updateBannerAction;
 
     // Hero & quick-action views
     private View statusDot;
@@ -98,7 +100,6 @@ public class MainActivity extends Activity {
     private TextView pluginsTileSub;
 
     // Account views
-    private FrameLayout accountAvatarWrap;
     private TextView accountAvatarText;
     private View accountActiveDot;
     private TextView accountName;
@@ -106,8 +107,6 @@ public class MainActivity extends Activity {
     private TextView accountAction;
 
     // Settings views
-    private TextView presetBadge;
-    private LinearLayout presetChoice;
     private LinearLayout layoutChoice;
     private LinearLayout sizeChoice;
     private LinearLayout scalingChoice;
@@ -118,10 +117,13 @@ public class MainActivity extends Activity {
     private LinearLayout more;
     private TextView moreChevron;
 
-    // State
+    // Update & download state
     private boolean checkingUpdates = false;
     private boolean showDialogWhenDone = false;
     private UpdateChecker.UpdateResult cachedUpdate = null;
+    private ApkUpdater.DownloadTask activeDownload = null;
+    private AlertDialog downloadDialog = null;
+    private boolean pendingApkInstall = false;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -129,31 +131,56 @@ public class MainActivity extends Activity {
         getWindow().setStatusBarColor(BG);
         getWindow().setNavigationBarColor(BG);
 
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(dp(18), dp(14), dp(18), dp(28));
+        int widthDp = getResources().getConfiguration().screenWidthDp;
+        boolean wideLayout = widthDp >= 640;
+        int padH = wideLayout ? dp(24) : dp(18);
 
-        col.addView(header());
-        col.addView(updateBannerView(), marginTop(dp(14)));
-        col.addView(heroCard(), marginTop(dp(16)));
-        col.addView(accountCard(), marginTop(dp(14)));
-        col.addView(settingsCard(), marginTop(dp(14)));
-        col.addView(toolsCard(), marginTop(dp(14)));
-        col.addView(footerView(), marginTop(dp(22)));
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(padH, dp(16), padH, dp(24));
 
-        // Center content cleanly on wide tablets while staying full-width on phones
-        int screenW = getResources().getDisplayMetrics().widthPixels;
-        int colW = Math.min(screenW, dp(600));
-        FrameLayout centerWrap = new FrameLayout(this);
-        FrameLayout.LayoutParams colLp = new FrameLayout.LayoutParams(colW, FrameLayout.LayoutParams.WRAP_CONTENT);
-        colLp.gravity = Gravity.CENTER_HORIZONTAL;
-        centerWrap.addView(col, colLp);
+        root.addView(header());
+        root.addView(updateBannerView(), marginTop(dp(14)));
+
+        if (wideLayout) {
+            // Full-width 2-column tablet dashboard: fills the entire screen cleanly
+            LinearLayout columns = new LinearLayout(this);
+            columns.setOrientation(LinearLayout.HORIZONTAL);
+            columns.setBaselineAligned(false);
+
+            LinearLayout leftCol = new LinearLayout(this);
+            leftCol.setOrientation(LinearLayout.VERTICAL);
+            leftCol.addView(heroCard());
+            leftCol.addView(accountCard(), marginTop(dp(14)));
+            leftCol.addView(toolsCard(), marginTop(dp(14)));
+
+            LinearLayout rightCol = new LinearLayout(this);
+            rightCol.setOrientation(LinearLayout.VERTICAL);
+            rightCol.addView(settingsCard());
+
+            LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f);
+            leftLp.rightMargin = dp(8);
+            LinearLayout.LayoutParams rightLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.05f);
+            rightLp.leftMargin = dp(8);
+            columns.addView(leftCol, leftLp);
+            columns.addView(rightCol, rightLp);
+
+            root.addView(columns, marginTop(dp(16)));
+        } else {
+            // Full-width single-column layout on phones
+            root.addView(heroCard(), marginTop(dp(16)));
+            root.addView(accountCard(), marginTop(dp(14)));
+            root.addView(settingsCard(), marginTop(dp(14)));
+            root.addView(toolsCard(), marginTop(dp(14)));
+        }
+
+        root.addView(footerView(), marginTop(dp(20)));
 
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(BG);
         scroll.setFillViewport(true);
         scroll.setVerticalScrollBarEnabled(false);
-        scroll.addView(centerWrap, new ScrollView.LayoutParams(
+        scroll.addView(root, new ScrollView.LayoutParams(
                 ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
 
         // targetSdk 35 is edge-to-edge on Android 15+: keep content clear of system bars & cutouts
@@ -191,6 +218,21 @@ public class MainActivity extends Activity {
         checkGpuCrash();
         checkGpuTestCrash();
         refresh();
+        if (pendingApkInstall && getPackageManager().canRequestPackageInstalls()
+                && ApkProvider.apkFile(this).isFile()) {
+            pendingApkInstall = false;
+            launchApkInstaller();
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        if (activeDownload != null) {
+            activeDownload.cancel();
+            activeDownload = null;
+        }
+        dismissDownloadDialog();
     }
 
     /** A GPU test that crashed never shows its result: show what it found before the crash. */
@@ -272,14 +314,14 @@ public class MainActivity extends Activity {
 
         LinearLayout titleRow = new LinearLayout(this);
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView name = text("RuneLite", 21, TEXT);
+        TextView name = text("RuneLite", 22, TEXT);
         name.setTypeface(Typeface.DEFAULT_BOLD);
         name.setLetterSpacing(-0.02f);
         titleRow.addView(name);
 
         TextView verPill = text("v" + BuildConfig.VERSION_NAME, 11, GOLD);
         verPill.setTypeface(Typeface.DEFAULT_BOLD);
-        verPill.setPadding(dp(7), dp(2), dp(7), dp(2));
+        verPill.setPadding(dp(8), dp(2), dp(8), dp(2));
         verPill.setBackground(round(GOLD_TINT, dp(99), GOLD_BORDER));
         LinearLayout.LayoutParams verLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -287,15 +329,14 @@ public class MainActivity extends Activity {
         titleRow.addView(verPill, verLp);
 
         titles.addView(titleRow);
-        TextView sub = text("Mobile Launcher", 12, MUTED);
-        titles.addView(sub);
+        titles.addView(text("Mobile Launcher", 12, MUTED));
         row.addView(titles, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
         // Interactive update check pill button
         updatePill = new LinearLayout(this);
         updatePill.setOrientation(LinearLayout.HORIZONTAL);
         updatePill.setGravity(Gravity.CENTER_VERTICAL);
-        updatePill.setPadding(dp(12), dp(8), dp(12), dp(8));
+        updatePill.setPadding(dp(13), dp(9), dp(13), dp(9));
         updatePill.setBackground(ripple(round(SURFACE_ALT, dp(99), BORDER), dp(99), RIPPLE_LIGHT));
         updatePill.setClickable(true);
         updatePill.setOnClickListener(v -> onCheckForUpdates(true));
@@ -336,16 +377,21 @@ public class MainActivity extends Activity {
         texts.setOrientation(LinearLayout.VERTICAL);
         updateBannerTitle = text("Update available", 14, GOLD);
         updateBannerTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        updateBannerSub = text("Tap to view changes and download", 12, TEXT_SEC);
+        updateBannerSub = text("Tap to download & install", 12, TEXT_SEC);
+        updateBannerSub.setSingleLine(true);
+        updateBannerSub.setEllipsize(TextUtils.TruncateAt.END);
         texts.addView(updateBannerTitle);
         texts.addView(updateBannerSub);
         updateBanner.addView(texts, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView action = text("View", 12, INK_DARK);
-        action.setTypeface(Typeface.DEFAULT_BOLD);
-        action.setPadding(dp(12), dp(6), dp(12), dp(6));
-        action.setBackground(round(GOLD, dp(99), 0));
-        updateBanner.addView(action);
+        updateBannerAction = text("Install", 12, INK_DARK);
+        updateBannerAction.setTypeface(Typeface.DEFAULT_BOLD);
+        updateBannerAction.setPadding(dp(13), dp(7), dp(13), dp(7));
+        updateBannerAction.setBackground(round(GOLD, dp(99), 0));
+        LinearLayout.LayoutParams actLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        actLp.leftMargin = dp(10);
+        updateBanner.addView(updateBannerAction, actLp);
 
         return updateBanner;
     }
@@ -353,7 +399,7 @@ public class MainActivity extends Activity {
     private View heroCard() {
         LinearLayout card = card();
 
-        // Status summary strip
+        // Live status summary strip
         LinearLayout strip = new LinearLayout(this);
         strip.setGravity(Gravity.CENTER_VERTICAL);
 
@@ -372,13 +418,13 @@ public class MainActivity extends Activity {
         LinearLayout playBtn = new LinearLayout(this);
         playBtn.setOrientation(LinearLayout.VERTICAL);
         playBtn.setGravity(Gravity.CENTER);
-        playBtn.setPadding(dp(16), dp(13), dp(16), dp(13));
+        playBtn.setPadding(dp(16), dp(14), dp(16), dp(14));
         playBtn.setBackground(ripple(goldGradient(dp(15)), dp(15), RIPPLE_DARK));
         playBtn.setElevation(dp(4));
         playBtn.setClickable(true);
         playBtn.setOnClickListener(v -> launch(JvmActivity.MODE_RUNELITE));
 
-        TextView playTitle = text("▶   Play RuneLite", 19, INK_DARK);
+        TextView playTitle = text("\u25B6   Play RuneLite", 19, INK_DARK);
         playTitle.setTypeface(Typeface.DEFAULT_BOLD);
         playTitle.setGravity(Gravity.CENTER);
         playBtn.addView(playTitle);
@@ -410,7 +456,6 @@ public class MainActivity extends Activity {
                 "Local Plugins",
                 "Manage or import .jar",
                 v -> showPlugins());
-        // Keep reference to subtitle so refresh() shows live plugin count
         pluginsTileSub = (TextView) pluginsTile.getTag();
         LinearLayout.LayoutParams rightLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         rightLp.leftMargin = dp(5);
@@ -465,12 +510,12 @@ public class MainActivity extends Activity {
         row.setGravity(Gravity.CENTER_VERTICAL);
 
         // Circular character avatar with active status dot
-        accountAvatarWrap = new FrameLayout(this);
+        FrameLayout avatarWrap = new FrameLayout(this);
         accountAvatarText = text("?", 18, GOLD);
         accountAvatarText.setTypeface(Typeface.DEFAULT_BOLD);
         accountAvatarText.setGravity(Gravity.CENTER);
         accountAvatarText.setBackground(round(GOLD_TINT, dp(99), GOLD_BORDER));
-        accountAvatarWrap.addView(accountAvatarText, new FrameLayout.LayoutParams(dp(44), dp(44)));
+        avatarWrap.addView(accountAvatarText, new FrameLayout.LayoutParams(dp(44), dp(44)));
 
         accountActiveDot = dot(dp(12), GREEN);
         GradientDrawable dotRing = new GradientDrawable();
@@ -479,11 +524,11 @@ public class MainActivity extends Activity {
         dotRing.setStroke(dp(2), SURFACE);
         accountActiveDot.setBackground(dotRing);
         FrameLayout.LayoutParams activeDotLp = new FrameLayout.LayoutParams(dp(12), dp(12), Gravity.BOTTOM | Gravity.END);
-        accountAvatarWrap.addView(accountActiveDot, activeDotLp);
+        avatarWrap.addView(accountActiveDot, activeDotLp);
 
         LinearLayout.LayoutParams avatarLp = new LinearLayout.LayoutParams(dp(44), dp(44));
         avatarLp.rightMargin = dp(13);
-        row.addView(accountAvatarWrap, avatarLp);
+        row.addView(avatarWrap, avatarLp);
 
         LinearLayout texts = new LinearLayout(this);
         texts.setOrientation(LinearLayout.VERTICAL);
@@ -518,71 +563,55 @@ public class MainActivity extends Activity {
     private View settingsCard() {
         LinearLayout card = card();
 
-        // Header + active preset badge
-        LinearLayout top = new LinearLayout(this);
-        top.setGravity(Gravity.CENTER_VERTICAL);
-        top.addView(label("DISPLAY & PERFORMANCE"),
-                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        TextView heading = text("Display & Performance", 15, TEXT);
+        heading.setTypeface(Typeface.DEFAULT_BOLD);
+        card.addView(heading);
+        card.addView(divider(), marginTop(dp(12)));
 
-        presetBadge = text("Custom", 11, GOLD);
-        presetBadge.setTypeface(Typeface.DEFAULT_BOLD);
-        presetBadge.setPadding(dp(8), dp(3), dp(8), dp(3));
-        presetBadge.setBackground(round(GOLD_TINT, dp(99), 0));
-        top.addView(presetBadge);
-        card.addView(top);
-
-        // One-tap smart performance presets
-        presetChoice = segmented(PRESET_NAMES, this::applyPreset);
-        card.addView(presetChoice, marginTop(dp(10)));
-        card.addView(hint("Quick profiles: Battery (540p · 20 FPS), Balanced (720p · 30 FPS), Tablet HD (1080p · 50 FPS · Sharp)."),
-                marginTop(dp(6)));
-
-        card.addView(divider(), marginTop(dp(14)));
-
-        card.addView(label("LAYOUT"), marginTop(dp(14)));
+        card.addView(label("LAYOUT"), marginTop(dp(12)));
         layoutChoice = segmented(new String[]{"Mobile", "Classic"}, i -> {
             prefs().edit().putBoolean("mobileLayout", i == 0).apply();
             refresh();
         });
-        card.addView(layoutChoice, marginTop(dp(8)));
-        card.addView(hint("Mobile fills the screen with a slide-in ◀ RuneLite sidebar (best in Resizable mode)."),
-                marginTop(dp(6)));
+        card.addView(layoutChoice, marginTop(dp(7)));
+        card.addView(hint("Mobile fills the screen with a slide-in \u25C0 RuneLite sidebar (best in Resizable mode)."),
+                marginTop(dp(5)));
 
-        card.addView(label("RESOLUTION"), marginTop(dp(14)));
+        card.addView(label("RESOLUTION"), marginTop(dp(13)));
         sizeChoice = segmented(UI_SIZE_NAMES, i -> {
             prefs().edit().putInt("screenHeight", UI_SIZES[i]).apply();
             refresh();
         });
-        card.addView(sizeChoice, marginTop(dp(8)));
+        card.addView(sizeChoice, marginTop(dp(7)));
         card.addView(hint("Higher is sharper with smaller UI. On a tablet try 900p or 1080p."),
-                marginTop(dp(6)));
+                marginTop(dp(5)));
 
-        card.addView(label("IMAGE SCALING"), marginTop(dp(14)));
+        card.addView(label("IMAGE SCALING"), marginTop(dp(13)));
         scalingChoice = segmented(new String[]{"Smooth", "Sharp"}, i -> {
             prefs().edit().putBoolean("sharpScaling", i == 1).apply();
             refresh();
         });
-        card.addView(scalingChoice, marginTop(dp(8)));
+        card.addView(scalingChoice, marginTop(dp(7)));
         card.addView(hint("Smooth blends pixels softly; Sharp keeps crisp pixel edges."),
-                marginTop(dp(6)));
+                marginTop(dp(5)));
 
-        card.addView(label("FRAME RATE"), marginTop(dp(14)));
+        card.addView(label("FRAME RATE"), marginTop(dp(13)));
         fpsChoice = segmented(FPS_NAMES, i -> {
             prefs().edit().putInt("maxFps", FPS_VALUES[i]).apply();
             refresh();
         });
-        card.addView(fpsChoice, marginTop(dp(8)));
+        card.addView(fpsChoice, marginTop(dp(7)));
         card.addView(hint("Lower saves battery. Pair with RuneLite's FPS Control plugin for extra savings."),
-                marginTop(dp(6)));
+                marginTop(dp(5)));
 
-        card.addView(label("GPU RENDERER (EXPERIMENTAL)"), marginTop(dp(14)));
+        card.addView(label("GPU RENDERER (EXPERIMENTAL)"), marginTop(dp(13)));
         gpuChoice = segmented(new String[]{"Off (CPU)", "On (Zink)"}, i -> {
             prefs().edit().putBoolean("gpu", i == 1).apply();
             refresh();
         });
-        card.addView(gpuChoice, marginTop(dp(8)));
+        card.addView(gpuChoice, marginTop(dp(7)));
         card.addView(hint("Enables OpenGL via Zink on Vulkan. Also turn on RuneLite's GPU plugin in-game."),
-                marginTop(dp(6)));
+                marginTop(dp(5)));
 
         return card;
     }
@@ -604,7 +633,7 @@ public class MainActivity extends Activity {
         titleCol.addView(text("Updates, logs & hardware tests", 12, MUTED));
         headerRow.addView(titleCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        moreChevron = text("▾", 15, TEXT_SEC);
+        moreChevron = text("\u25BE", 15, TEXT_SEC);
         moreChevron.setGravity(Gravity.CENTER);
         moreChevron.setBackground(round(SURFACE_ALT, dp(99), BORDER));
         headerRow.addView(moreChevron, new LinearLayout.LayoutParams(dp(30), dp(30)));
@@ -612,7 +641,7 @@ public class MainActivity extends Activity {
         headerRow.setOnClickListener(v -> {
             boolean show = more.getVisibility() != View.VISIBLE;
             more.setVisibility(show ? View.VISIBLE : View.GONE);
-            moreChevron.setText(show ? "▴" : "▾");
+            moreChevron.setText(show ? "\u25B4" : "\u25BE");
         });
         card.addView(headerRow);
 
@@ -620,7 +649,7 @@ public class MainActivity extends Activity {
         more.setOrientation(LinearLayout.VERTICAL);
         more.setVisibility(View.GONE);
         more.addView(toolRow("UPD", GOLD, GOLD_TINT,
-                "Check for updates", "Check GitHub (JBlo-RS/RuneLite_Mobile) for newer builds",
+                "Check for updates", "Download & install the latest build directly",
                 v -> onCheckForUpdates(true)));
         more.addView(toolRow("LOG", TEXT_SEC, SURFACE_ALT,
                 "View last log", "Inspect console output from the previous run",
@@ -654,7 +683,7 @@ public class MainActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(4), dp(11), dp(4), dp(11));
+        row.setPadding(dp(4), dp(10), dp(4), dp(10));
         row.setBackground(ripple(round(Color.TRANSPARENT, dp(10), 0), dp(10), RIPPLE_LIGHT));
         row.setClickable(true);
         row.setOnClickListener(onClick);
@@ -675,7 +704,7 @@ public class MainActivity extends Activity {
         texts.addView(text(hint, 12, MUTED));
         row.addView(texts, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView arrow = text("›", 18, MUTED);
+        TextView arrow = text("\u203A", 18, MUTED);
         arrow.setPadding(dp(8), 0, dp(2), 0);
         row.addView(arrow);
 
@@ -684,22 +713,13 @@ public class MainActivity extends Activity {
     }
 
     private View footerView() {
-        LinearLayout foot = new LinearLayout(this);
-        foot.setOrientation(LinearLayout.VERTICAL);
-        foot.setGravity(Gravity.CENTER_HORIZONTAL);
-
-        TextView line1 = text("RuneLite Mobile  v" + BuildConfig.VERSION_NAME, 12, TEXT_SEC);
-        line1.setTypeface(Typeface.DEFAULT_BOLD);
-        line1.setGravity(Gravity.CENTER);
-        foot.addView(line1);
-
-        TextView line2 = text("Unofficial port · Not affiliated with RuneLite or Jagex", 11, MUTED);
-        line2.setGravity(Gravity.CENTER);
-        foot.addView(line2, marginTop(dp(2)));
+        TextView foot = text("RuneLite Mobile v" + BuildConfig.VERSION_NAME
+                + "  ·  Unofficial port  ·  Not affiliated with RuneLite or Jagex", 11, MUTED);
+        foot.setGravity(Gravity.CENTER);
         return foot;
     }
 
-    // ------------------------------------------------------------ state & presets
+    // ------------------------------------------------------------ state
 
     private SharedPreferences prefs() {
         return getSharedPreferences("settings", MODE_PRIVATE);
@@ -729,43 +749,6 @@ public class MainActivity extends Activity {
         return prefs().getBoolean("mobileLayout", true);
     }
 
-    private void applyPreset(int index) {
-        SharedPreferences.Editor ed = prefs().edit();
-        if (index == 0) {
-            // Battery
-            ed.putInt("screenHeight", 540)
-                    .putInt("maxFps", 20)
-                    .putBoolean("sharpScaling", false)
-                    .putBoolean("gpu", false);
-        } else if (index == 1) {
-            // Balanced
-            ed.putInt("screenHeight", 720)
-                    .putInt("maxFps", 30)
-                    .putBoolean("sharpScaling", false)
-                    .putBoolean("gpu", false);
-        } else {
-            // Tablet HD
-            ed.putInt("screenHeight", 1080)
-                    .putInt("maxFps", 50)
-                    .putBoolean("sharpScaling", true)
-                    .putBoolean("gpu", false);
-        }
-        ed.apply();
-        refresh();
-    }
-
-    private int detectPreset() {
-        int h = UI_SIZES[uiSizeIndex()];
-        int fps = FPS_VALUES[fpsIndex()];
-        boolean sharp = sharpScaling();
-        boolean useGpu = gpu();
-        if (useGpu) return -1;
-        if (h == 540 && fps == 20 && !sharp) return 0;
-        if (h == 720 && fps == 30 && !sharp) return 1;
-        if (h == 1080 && fps == 50 && sharp) return 2;
-        return -1;
-    }
-
     private int countAvailablePlugins() {
         Set<String> unique = new HashSet<>();
         unique.addAll(LocalPlugins.builtIn(this));
@@ -776,17 +759,12 @@ public class MainActivity extends Activity {
     private void refresh() {
         if (layoutChoice == null) return;
 
-        int presetIdx = detectPreset();
-        select(presetChoice, presetIdx);
-        presetBadge.setText(presetIdx >= 0 ? PRESET_NAMES[presetIdx] : "Custom");
-
         select(layoutChoice, mobileLayout() ? 0 : 1);
         select(sizeChoice, uiSizeIndex());
         select(scalingChoice, sharpScaling() ? 1 : 0);
         select(fpsChoice, fpsIndex());
         select(gpuChoice, gpu() ? 1 : 0);
 
-        // Live hero status strip
         String cfg = UI_SIZE_NAMES[uiSizeIndex()]
                 + " · " + FPS_VALUES[fpsIndex()] + " FPS"
                 + " · " + (mobileLayout() ? "Mobile" : "Classic")
@@ -797,7 +775,6 @@ public class MainActivity extends Activity {
             pluginsTileSub.setText(pluginCount + (pluginCount == 1 ? " plugin" : " plugins") + " · Import .jar");
         }
 
-        // Account card
         JagexCredentials.Account active = JagexCredentials.active(this);
         int saved = JagexCredentials.list(this).size();
         if (active == null) {
@@ -1014,6 +991,16 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_INSTALL_PACKAGES) {
+            if (pendingApkInstall && getPackageManager().canRequestPackageInstalls()
+                    && ApkProvider.apkFile(this).isFile()) {
+                pendingApkInstall = false;
+                launchApkInstaller();
+            } else {
+                pendingApkInstall = false;
+            }
+            return;
+        }
         if (resultCode != RESULT_OK || data == null) return;
         if (requestCode != REQ_JAGEX_LOGIN && data.getData() == null) return;
         if (requestCode == REQ_IMPORT_PLUGIN) {
@@ -1038,7 +1025,7 @@ public class MainActivity extends Activity {
         refresh();
     }
 
-    // ------------------------------------------------------------ updates
+    // ------------------------------------------------------------ updates & in-app APK installer
 
     private void maybeCheckUpdatesSilently() {
         long last = prefs().getLong("lastAutoUpdateCheck", 0L);
@@ -1087,9 +1074,10 @@ public class MainActivity extends Activity {
 
             updateBannerTitle.setText("Update available  ·  v" + res.latestVersion);
             String firstChange = res.recentChanges.isEmpty()
-                    ? "Tap to view changelog & download build"
+                    ? "Tap to download and install"
                     : res.recentChanges.get(0);
             updateBannerSub.setText(firstChange);
+            updateBannerAction.setText(res.isDirectApk ? "Install" : "View");
             updateBanner.setVisibility(View.VISIBLE);
         } else if (res.error == null) {
             updateDot.setBackground(circle(GREEN));
@@ -1119,9 +1107,9 @@ public class MainActivity extends Activity {
         StringBuilder msg = new StringBuilder();
         if (res.updateAvailable) {
             msg.append("Installed: v").append(res.currentVersion)
-                    .append("\nLatest on GitHub: v").append(res.latestVersion);
+                    .append("\nLatest: v").append(res.latestVersion);
             if (res.apkName != null) {
-                msg.append("\nAPK: ").append(res.apkName);
+                msg.append("\nPackage: ").append(res.apkName);
                 String sz = UpdateChecker.formatSizeMb(res.apkSizeBytes);
                 if (!sz.isEmpty()) msg.append(" (").append(sz).append(")");
             } else {
@@ -1147,15 +1135,149 @@ public class MainActivity extends Activity {
                 .setMessage(msg.toString());
 
         if (res.updateAvailable && res.downloadUrl != null && !res.downloadUrl.isEmpty()) {
-            String dlLabel = res.isDirectApk ? "Download APK" : "Download build";
-            b.setPositiveButton(dlLabel, (d, w) -> openUrl(res.downloadUrl));
-            b.setNeutralButton("View on GitHub", (d, w) -> openUrl(UpdateChecker.REPO_URL));
+            if (res.isDirectApk) {
+                b.setPositiveButton("Download & Install", (d, w) -> startInAppUpdate(res));
+            } else {
+                b.setPositiveButton("Open build page", (d, w) -> openUrl(res.downloadUrl));
+            }
+            b.setNeutralButton("GitHub", (d, w) -> openUrl(UpdateChecker.REPO_URL));
             b.setNegativeButton("Later", null);
         } else {
             b.setPositiveButton("OK", null);
-            b.setNeutralButton("Actions builds", (d, w) -> openUrl(res.pageUrl != null ? res.pageUrl : UpdateChecker.ACTIONS_URL));
+            b.setNeutralButton("Releases", (d, w) -> openUrl(res.pageUrl != null ? res.pageUrl : UpdateChecker.ACTIONS_URL));
         }
         b.show();
+    }
+
+    private void startInAppUpdate(UpdateChecker.UpdateResult res) {
+        if (activeDownload != null) {
+            activeDownload.cancel();
+            activeDownload = null;
+        }
+        dismissDownloadDialog();
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(22), dp(14), dp(22), dp(8));
+
+        TextView statusText = text("Connecting to GitHub...", 13, TEXT_SEC);
+        box.addView(statusText);
+
+        ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setIndeterminate(true);
+        bar.setMax(100);
+        bar.setProgressTintList(ColorStateList.valueOf(GOLD));
+        bar.setProgressBackgroundTintList(ColorStateList.valueOf(BORDER));
+        box.addView(bar, marginTop(dp(12)));
+
+        TextView bytesText = text("", 12, MUTED);
+        box.addView(bytesText, marginTop(dp(8)));
+
+        downloadDialog = dialog()
+                .setTitle("Downloading v" + res.latestVersion)
+                .setView(box)
+                .setCancelable(false)
+                .setNegativeButton("Cancel", (d, w) -> {
+                    if (activeDownload != null) {
+                        activeDownload.cancel();
+                        activeDownload = null;
+                    }
+                })
+                .create();
+        downloadDialog.show();
+
+        activeDownload = ApkUpdater.download(this, res.downloadUrl, res.apkSizeBytes, new ApkUpdater.Listener() {
+            @Override
+            public void onProgress(long downloadedBytes, long totalBytes) {
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed() || downloadDialog == null || !downloadDialog.isShowing()) return;
+                    if (totalBytes > 0L) {
+                        int pct = (int) Math.min(100L, (downloadedBytes * 100L) / totalBytes);
+                        bar.setIndeterminate(false);
+                        bar.setProgress(pct);
+                        statusText.setText("Downloading update (" + pct + "%)");
+                        String dlStr = downloadedBytes > 0L ? UpdateChecker.formatSizeMb(downloadedBytes) : "0.0 MB";
+                        bytesText.setText(dlStr + " / " + UpdateChecker.formatSizeMb(totalBytes));
+                    } else {
+                        bar.setIndeterminate(true);
+                        statusText.setText("Downloading update...");
+                        bytesText.setText(downloadedBytes > 0L ? UpdateChecker.formatSizeMb(downloadedBytes) : "0.0 MB");
+                    }
+                });
+            }
+
+            @Override
+            public void onComplete(File apkFile) {
+                runOnUiThread(() -> {
+                    activeDownload = null;
+                    dismissDownloadDialog();
+                    if (isFinishing() || isDestroyed()) return;
+                    launchApkInstaller();
+                });
+            }
+
+            @Override
+            public void onError(String message) {
+                runOnUiThread(() -> {
+                    activeDownload = null;
+                    dismissDownloadDialog();
+                    if (isFinishing() || isDestroyed()) return;
+                    dialog()
+                            .setTitle("Download failed")
+                            .setMessage("Could not download the APK directly.\n\n" + message)
+                            .setPositiveButton("Open in browser", (d, w) -> openUrl(res.downloadUrl))
+                            .setNegativeButton("Close", null)
+                            .show();
+                });
+            }
+
+            @Override
+            public void onCancelled() {
+                runOnUiThread(() -> {
+                    activeDownload = null;
+                    dismissDownloadDialog();
+                });
+            }
+        });
+    }
+
+    private void launchApkInstaller() {
+        if (!getPackageManager().canRequestPackageInstalls()) {
+            pendingApkInstall = true;
+            dialog()
+                    .setTitle("Allow app installs")
+                    .setMessage("Android requires a one-time permission so RuneLite Mobile can install "
+                            + "updates directly.\n\nEnable \"Allow from this source\" on the next screen, "
+                            + "then come back and the install prompt will open automatically.")
+                    .setPositiveButton("Open Settings", (d, w) -> {
+                        try {
+                            Intent settings = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:" + getPackageName()));
+                            startActivityForResult(settings, REQ_INSTALL_PACKAGES);
+                        } catch (ActivityNotFoundException e) {
+                            pendingApkInstall = false;
+                            Toast.makeText(this, "Could not open install settings.", Toast.LENGTH_LONG).show();
+                        }
+                    })
+                    .setNegativeButton("Cancel", (d, w) -> pendingApkInstall = false)
+                    .show();
+            return;
+        }
+        try {
+            startActivity(ApkUpdater.installIntent());
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(this, "No Android package installer available.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void dismissDownloadDialog() {
+        if (downloadDialog != null) {
+            try {
+                if (downloadDialog.isShowing()) downloadDialog.dismiss();
+            } catch (IllegalArgumentException ignored) {
+            }
+            downloadDialog = null;
+        }
     }
 
     private void openUrl(String url) {
@@ -1261,7 +1383,6 @@ public class MainActivity extends Activity {
         StringBuilder out = new StringBuilder();
         int header = 0;
         for (String line : readLog().split("\n")) {
-            // The fight record, plus RuneLite's error lines about this app's plugins
             if (header < 6 || line.contains("rlm-boss:") || line.contains("jblors.rlm.plugins")
                     || (line.contains("Exception") && line.contains("rlm"))) {
                 out.append(line).append('\n');

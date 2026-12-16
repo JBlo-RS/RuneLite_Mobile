@@ -2,6 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- allowNativeHeapPointerTagging=false: Android tags the top byte of heap pointers on
          ARM64. Parts of the JDK's native code drop that byte and then free() the pointer,
@@ -54,6 +55,12 @@
         <provider
             android:name=".LogProvider"
             android:authorities="com.jblors.runelitemobile.logs"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+        <!-- In-app updater hands downloaded APK directly to Android's package installer -->
+        <provider
+            android:name=".ApkProvider"
+            android:authorities="com.jblors.runelitemobile.apk"
             android:exported="false"
             android:grantUriPermissions="true" />
     </application>
