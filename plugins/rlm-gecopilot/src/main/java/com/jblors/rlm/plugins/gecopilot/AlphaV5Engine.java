@@ -87,6 +87,11 @@ public final class AlphaV5Engine
         public final double lo62;
         public final double hi45;
         public final double hi60;
+        public final double avg30Low;
+        public final double avg30High;
+        public final double ref1hLow;
+        public final double ref1hHigh;
+        public final double loAgeMin;
 
         public LivePrediction(
             int itemId, String itemName, boolean members, int buyLimit,
@@ -96,6 +101,26 @@ public final class AlphaV5Engine
             double condWinProb, double condRoi, double ofi15m, double ofi24h,
             double loRatePerMin, double hiRatePerMin, double tradeDensity30m, double vol1h,
             double lo50, double lo62, double hi45, double hi60
+        )
+        {
+            this(itemId, itemName, members, buyLimit, lastLow, lastHigh, midNow,
+                buyPrice, sellPrice, unitMargin, nominalRoi,
+                predDrift15m, predDrift30m, crashProb, buyFillProb,
+                condWinProb, condRoi, ofi15m, ofi24h,
+                loRatePerMin, hiRatePerMin, tradeDensity30m, vol1h,
+                lo50, lo62, hi45, hi60,
+                (double) lastLow, (double) lastHigh, (double) lastLow, (double) lastHigh, 0.0);
+        }
+
+        public LivePrediction(
+            int itemId, String itemName, boolean members, int buyLimit,
+            long lastLow, long lastHigh, double midNow,
+            long buyPrice, long sellPrice, long unitMargin, double nominalRoi,
+            double predDrift15m, double predDrift30m, double crashProb, double buyFillProb,
+            double condWinProb, double condRoi, double ofi15m, double ofi24h,
+            double loRatePerMin, double hiRatePerMin, double tradeDensity30m, double vol1h,
+            double lo50, double lo62, double hi45, double hi60,
+            double avg30Low, double avg30High, double ref1hLow, double ref1hHigh, double loAgeMin
         )
         {
             this.itemId = itemId;
@@ -125,6 +150,11 @@ public final class AlphaV5Engine
             this.lo62 = lo62;
             this.hi45 = hi45;
             this.hi60 = hi60;
+            this.avg30Low = avg30Low;
+            this.avg30High = avg30High;
+            this.ref1hLow = ref1hLow;
+            this.ref1hHigh = ref1hHigh;
+            this.loAgeMin = loAgeMin;
         }
     }
 
@@ -137,10 +167,17 @@ public final class AlphaV5Engine
         final double lastLow;
         final double lastHigh;
         final double midNow;
+        final double avg30Low;
+        final double avg30High;
+        final double ref1hLow;
+        final double ref1hHigh;
+        final double loAgeMin;
         final double[] features;
 
         SnapshotRow(int itemId, String itemName, boolean members, int buyLimit,
-                    double lastLow, double lastHigh, double midNow, double[] features)
+                    double lastLow, double lastHigh, double midNow,
+                    double avg30Low, double avg30High, double ref1hLow, double ref1hHigh,
+                    double loAgeMin, double[] features)
         {
             this.itemId = itemId;
             this.itemName = itemName;
@@ -149,6 +186,11 @@ public final class AlphaV5Engine
             this.lastLow = lastLow;
             this.lastHigh = lastHigh;
             this.midNow = midNow;
+            this.avg30Low = avg30Low;
+            this.avg30High = avg30High;
+            this.ref1hLow = ref1hLow;
+            this.ref1hHigh = ref1hHigh;
+            this.loAgeMin = loAgeMin;
             this.features = features;
         }
     }
@@ -234,66 +276,148 @@ public final class AlphaV5Engine
         return est;
     }
 
+    /**
+     * Dip-aware robust sell anchor: recovers clean recent resistance ONLY when live lastHigh
+     * printed >0.4% below the recent 30m high and the item isn't crashing/trending down.
+     * Prevents a single impatient insta-buy dip from crushing sell prices down to 0 gp break-even.
+     */
+    public static double effectiveSellHigh(LivePrediction p)
+    {
+        double hi = (double) p.lastHigh;
+        double a30 = p.avg30High > 0.0 ? p.avg30High : hi;
+        double r1h = p.ref1hHigh > 0.0 ? p.ref1hHigh : a30;
+        if (hi < a30 * 0.996 && p.predDrift30m >= -0.0020 && p.crashProb < 0.25)
+        {
+            double cleanHi = Math.max(a30, r1h);
+            return Math.max(hi, Math.min(cleanHi, 0.12 * hi + 0.88 * cleanHi));
+        }
+        return hi;
+    }
+
     public static PricePair priceForAdjustMode(LivePrediction p, int adjustMin, Set<Integer> taxExempt)
     {
         double loPatient = Math.min(p.lo50, p.lo62);
         double loFirm = Math.max(p.lo50, p.lo62);
         double hiFast = Math.min(p.hi45, p.hi60);
         double hiWide = Math.max(p.hi45, p.hi60);
-        long spread = Math.max(0L, p.lastHigh - p.lastLow);
 
-        long buyP;
-        long sellP;
+        double effHi = effectiveSellHigh(p);
+        boolean dipRecoveredHi = effHi > (double) p.lastHigh + 0.5;
+        double effSpread = Math.max(0.0, effHi - (double) p.lastLow);
+
+        double a30Lo = p.avg30Low > 0.0 ? p.avg30Low : (double) p.lastLow;
+        double r1hLo = p.ref1hLow > 0.0 ? p.ref1hLow : a30Lo;
+        double effLo = (double) p.lastLow;
+        if (p.lastLow < a30Lo * 0.996 && p.predDrift30m >= -0.0020 && p.crashProb < 0.25)
+        {
+            double cleanLo = 0.65 * a30Lo + 0.35 * r1hLo;
+            effLo = Math.max((double) p.lastLow, 0.45 * p.lastLow + 0.55 * cleanLo);
+        }
+
+        // 1. Compute dip-aware SELL target first so BUY can protect after-tax net margin
+        double trendBump;
+        double hiRel;
+        double sellFloorFrac;
         if (adjustMin <= 5)
         {
-            double stepFrac = 0.03 + Math.max(0.0, Math.min(0.05, p.predDrift30m * 5.0));
-            long minStep = Math.max(1L, Math.round(spread * stepFrac));
-            minStep = Math.min(minStep, Math.max(1L, Math.round(p.lastLow * 0.0012)));
-            long floorBuy = p.lastLow + minStep;
-
-            double loRel = 0.60 * loPatient + 0.40 * loFirm;
-            long predLo = Math.round(p.midNow * (1.0 + loRel));
-            long maxBuy = Math.max(floorBuy, Math.round(p.lastLow + 0.30 * spread));
-            buyP = Math.min(Math.max(floorBuy, predLo), maxBuy);
-
-            double trendBump = Math.min(0.008, Math.max(0.0, p.predDrift30m * 0.60));
-            long sellCeil = Math.max(buyP + 1L, Math.round(p.lastHigh * (1.0 + trendBump)));
-            long predHi = Math.round(p.midNow * (1.0 + hiFast));
-            sellP = Math.min(sellCeil, Math.max(buyP + 1L, predHi));
-            long sellFloor = Math.max(buyP + 1L, Math.round(p.lastHigh - 0.05 * spread));
-            sellP = Math.max(sellP, Math.min(sellCeil, sellFloor));
+            trendBump = dipRecoveredHi
+                ? Math.min(0.0020, Math.max(0.0, p.predDrift30m * 0.25))
+                : Math.min(0.0040, Math.max(0.0, p.predDrift30m * 0.40));
+            hiRel = hiFast;
+            sellFloorFrac = 0.020;
         }
         else if (adjustMin <= 30)
         {
-            long minStep = Math.max(1L, Math.round(spread * 0.015));
-            minStep = Math.min(minStep, Math.max(1L, Math.round(p.lastLow * 0.0006)));
-            long floorBuy = p.lastLow + minStep;
+            trendBump = dipRecoveredHi
+                ? Math.min(0.0025, Math.max(0.0, p.predDrift30m * 0.30))
+                : Math.min(0.0060, Math.max(0.0, p.predDrift30m * 0.50));
+            hiRel = 0.65 * hiFast + 0.35 * hiWide;
+            sellFloorFrac = 0.012;
+        }
+        else
+        {
+            trendBump = 0.040;
+            hiRel = hiWide;
+            sellFloorFrac = 0.010;
+        }
 
-            double loRel = 0.85 * loPatient + 0.15 * loFirm;
+        double effMid = 0.5 * ((double) p.lastLow + effHi);
+        long predHi = Math.round(effMid * (1.0 + hiRel));
+        long sellCeil = Math.max(p.lastLow + 2L, Math.round(effHi * (1.0 + trendBump)));
+        long sellFloor = Math.max(p.lastLow + 2L, Math.round(effHi - sellFloorFrac * effSpread));
+        long sellP = adjustMin <= 30
+            ? Math.min(sellCeil, Math.max(sellFloor, predHi))
+            : Math.min(sellCeil, Math.max(p.lastLow + 2L, predHi));
+
+        // 2. Compute competitive tax-aware BUY price (margin-share + spread floor + dip recovery)
+        long rawM = GeMaths.netMargin(p.lastLow + 1L, sellP, p.itemId, taxExempt);
+        double driftLift = Math.max(0.0, Math.min(0.07, p.predDrift30m * 6.5));
+        double ageLift = Math.min(0.06, Math.max(0.0, (p.loAgeMin - 2.0) * 0.006));
+
+        long buyP;
+        if (adjustMin <= 30)
+        {
+            double marginShare;
+            double minSpreadFrac;
+            double loRel;
+            double maxBuyFrac;
+            double maxMarginCap;
+            if (adjustMin <= 5)
+            {
+                marginShare = Math.min(0.52, 0.42 + driftLift * 1.4 + ageLift * 1.2);
+                minSpreadFrac = 0.050 + driftLift * 0.5;
+                loRel = 0.55 * loPatient + 0.45 * loFirm;
+                maxBuyFrac = 0.42;
+                maxMarginCap = 0.58;
+            }
+            else
+            {
+                marginShare = Math.min(0.48, 0.36 + driftLift * 1.4 + ageLift * 1.2);
+                minSpreadFrac = 0.042 + driftLift * 0.5;
+                loRel = 0.80 * loPatient + 0.20 * loFirm;
+                maxBuyFrac = 0.40;
+                maxMarginCap = 0.54;
+            }
+
+            long floorBuy;
+            if (rawM > 0L)
+            {
+                long stepByMargin = Math.max(1L, Math.round(rawM * marginShare));
+                long stepBySpread = Math.max(1L, Math.round(effSpread * minSpreadFrac));
+                long step = Math.max(stepByMargin, stepBySpread);
+                step = Math.min(step, Math.max(1L, Math.round(rawM * maxMarginCap)));
+                floorBuy = Math.max(p.lastLow + step, Math.round(effLo));
+                floorBuy = Math.min(floorBuy, p.lastLow + Math.max(1L, Math.round(rawM * (maxMarginCap + 0.04))));
+            }
+            else
+            {
+                floorBuy = p.lastLow + 1L;
+            }
+
             long predLo = Math.round(p.midNow * (1.0 + loRel));
-            long maxBuy = Math.max(floorBuy, Math.round(p.lastLow + 0.28 * spread));
+            long maxBuy = Math.max(floorBuy, Math.round(p.lastLow + maxBuyFrac * effSpread));
             buyP = Math.min(Math.max(floorBuy, predLo), maxBuy);
-
-            double trendBump = Math.min(0.015, Math.max(0.0, p.predDrift30m * 0.75));
-            long sellCeil = Math.max(buyP + 1L, Math.round(p.lastHigh * (1.0 + trendBump)));
-            long predHi = Math.round(p.midNow * (1.0 + 0.65 * hiFast + 0.35 * hiWide));
-            sellP = Math.min(sellCeil, Math.max(buyP + 1L, predHi));
+            if (rawM > 0L)
+            {
+                buyP = Math.min(buyP, p.lastLow + Math.max(1L, Math.round(rawM * (maxMarginCap + 0.04))));
+            }
+            else
+            {
+                buyP = p.lastLow + 1L;
+            }
         }
         else
         {
             long predLo = Math.round(p.midNow * (1.0 + loPatient));
-            long maxBuy = Math.max(1L, Math.round(p.lastLow + 0.25 * spread));
+            long maxBuy = Math.max(1L, Math.round(p.lastLow + 0.25 * effSpread));
             buyP = Math.min(Math.max(1L, predLo), maxBuy);
             if (p.predDrift30m >= 0.0035)
             {
                 buyP = Math.max(buyP, Math.round(p.lastLow * 0.9985));
             }
-
-            long predHi = Math.round(p.midNow * (1.0 + hiWide));
-            long sellCeil = Math.max(buyP + 1L, Math.round(p.lastHigh * 1.040));
-            sellP = Math.min(sellCeil, Math.max(buyP + 1L, predHi));
         }
 
+        sellP = Math.max(buyP + 1L, sellP);
         long m = GeMaths.netMargin(buyP, sellP, p.itemId, taxExempt);
         return new PricePair(buyP, sellP, m);
     }
@@ -385,7 +509,8 @@ public final class AlphaV5Engine
                 Math.max(0.05, Math.expm1(x[50])),
                 Math.max(0.05, Math.expm1(x[51])),
                 x[21], x[32],
-                lo50, lo62, hi45, hi60
+                lo50, lo62, hi45, hi60,
+                r.avg30Low, r.avg30High, r.ref1hLow, r.ref1hHigh, r.loAgeMin
             ));
         }
 
@@ -758,7 +883,17 @@ public final class AlphaV5Engine
                 lowStepUp, highStepUp, clamp(volHeat, -4.0, 4.0), spreadSkew, buyPressureImpact
             };
 
-            rows.add(new SnapshotRow(iid, name, isMembers, limitVal, loNow, hiNow, midNow, vec));
+            double ref1hLo = avg30Lo;
+            double ref1hHi = avg30Hi;
+            if (n1 >= 1)
+            {
+                PriceBucket last1h = s1.get(n1 - 1);
+                if (last1h.avgLowPrice != null && last1h.avgLowPrice > 0.0) ref1hLo = last1h.avgLowPrice;
+                if (last1h.avgHighPrice != null && last1h.avgHighPrice > 0.0) ref1hHi = last1h.avgHighPrice;
+            }
+
+            rows.add(new SnapshotRow(iid, name, isMembers, limitVal, loNow, hiNow, midNow,
+                avg30Lo, avg30Hi, ref1hLo, ref1hHi, loAgeMin, vec));
         }
         return rows;
     }
@@ -966,6 +1101,11 @@ public final class AlphaV5Engine
                 double crP = pred != null ? pred.crashProb : 0.10;
                 double d30 = pred != null ? pred.predDrift30m : 0.0;
                 long marketAsk = Math.max(1L, curHigh - 1L);
+                long robustAsk = Math.max(1L, Math.round(pred != null ? effectiveSellHigh(pred) : (double) curHigh) - 1L);
+                double breakEvenAfterMin = adjustMin <= 5 ? 18.0 : (adjustMin <= 30 ? 35.0 : 60.0);
+                long minProfitSell = hasKnownCost
+                    ? (beSell + Math.max(1L, Math.round(costBasis * 0.0020)))
+                    : 1L;
 
                 if (sellOnly && elapsedMin >= 3.0 && marketAsk < price)
                 {
@@ -1005,17 +1145,33 @@ public final class AlphaV5Engine
 
                 if (elapsedMin >= modifyAfterMin)
                 {
-                    long target = hasKnownCost ? Math.max(beSell, marketAsk) : marketAsk;
+                    long floorSell = hasKnownCost
+                        ? (elapsedMin >= breakEvenAfterMin ? beSell : minProfitSell)
+                        : 1L;
+                    long target = hasKnownCost ? Math.max(floorSell, robustAsk) : robustAsk;
                     long minDrop = Math.max(1L, (long) (price * 0.0012));
                     if (target <= price - minDrop)
                     {
                         long nm = GeMaths.netMargin(costBasis, target, iid, taxExempt);
+                        String reason;
+                        if (!hasKnownCost)
+                        {
+                            reason = "Modify sell -> " + NF.format(target) + " gp (track active market ask)";
+                        }
+                        else if (elapsedMin < breakEvenAfterMin && target == minProfitSell)
+                        {
+                            reason = "Profit-guarded modify -> " + NF.format(target) + " gp (holds +0.2% min profit)";
+                        }
+                        else if (target == beSell)
+                        {
+                            reason = "Stale sell -> break-even " + NF.format(target) + " gp (free slot without loss)";
+                        }
+                        else
+                        {
+                            reason = "Modify sell -> " + NF.format(target) + " gp (track robust market ask)";
+                        }
                         suggestions.add(makeSuggestion("reprice", slot, iid, itemName, target, remQty,
-                            nm * remQty, 10, 0.84,
-                            hasKnownCost
-                                ? ("Break-even-guarded modify -> " + NF.format(target) + " gp (never dumps below 2% tax)")
-                                : ("Modify sell -> " + NF.format(target) + " gp (track active market ask)"),
-                            false, 0L, d30, crP));
+                            nm * remQty, 10, 0.84, reason, false, 0L, d30, crP));
                     }
                 }
             }
