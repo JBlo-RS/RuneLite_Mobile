@@ -1458,6 +1458,7 @@ public class MainActivity extends Activity {
         return c;
     }
 
+    /** 1dp hairline divider with explicit height so callers never overwrite it with WRAP_CONTENT. */
     private View divider(int topMarginPx) {
         View line = new View(this);
         line.setBackgroundColor(BORDER_SUBTLE);
