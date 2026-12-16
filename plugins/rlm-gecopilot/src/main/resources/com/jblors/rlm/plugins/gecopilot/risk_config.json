@@ -1,0 +1,127 @@
+{
+  "price_tiers": {
+    "penny": {
+      "max_price": 999,
+      "min_24h_units": 50000,
+      "min_trades_per_side": 1000,
+      "max_roi": 0.10,
+      "min_24h_gp_volume": 10000000,
+      "min_margin_gp": 1,
+      "step_pct": 0.0,
+      "step_min_gp": 1,
+      "tier_risk_penalty": 0.05
+    },
+    "low": {
+      "max_price": 99999,
+      "min_24h_units": 5000,
+      "min_trades_per_side": 300,
+      "max_roi": 0.12,
+      "min_24h_gp_volume": 50000000,
+      "min_margin_gp": 5,
+      "step_pct": 0.001,
+      "step_min_gp": 1,
+      "tier_risk_penalty": 0.04
+    },
+    "mid": {
+      "max_price": 9999999,
+      "min_24h_units": 300,
+      "min_trades_per_side": 50,
+      "max_roi": 0.10,
+      "min_24h_gp_volume": 50000000,
+      "min_margin_gp": 200,
+      "step_pct": 0.0015,
+      "step_min_gp": 50,
+      "tier_risk_penalty": 0.08
+    },
+    "high": {
+      "max_price": 250000000,
+      "min_24h_units": 30,
+      "min_trades_per_side": 10,
+      "max_roi": 0.08,
+      "min_24h_gp_volume": 300000000,
+      "min_margin_gp": 5000,
+      "step_pct": 0.002,
+      "step_min_gp": 1000,
+      "tier_risk_penalty": 0.14,
+      "liquidity_cap_4h_fraction": 0.20
+    },
+    "mega": {
+      "max_price": null,
+      "min_24h_units": 5,
+      "min_trades_per_side": 3,
+      "max_roi": 0.06,
+      "min_24h_gp_volume": 1000000000,
+      "min_margin_gp": 50000,
+      "step_pct": 0.003,
+      "step_min_gp": 10000,
+      "tier_risk_penalty": 0.22,
+      "liquidity_cap_4h_fraction": 0.35
+    }
+  },
+  "profiles": {
+    "safe": {
+      "max_cash_pct_per_item": 0.25,
+      "allow_dump_buy": false,
+      "allow_high_tiers": ["penny", "low", "mid"],
+      "max_items_per_category": 2,
+      "max_manip_score": 0.40,
+      "max_roi_cap": 0.08,
+      "min_spread_consistency": 0.70,
+      "max_spike_zscore": 2.5,
+      "crash_1h_slope_threshold": -0.04,
+      "min_buy_sell_ratio": 0.35,
+      "max_buy_sell_ratio": 3.0,
+      "liquidity_scale_factor": 1.25,
+      "liquidity_cap_4h_fraction": 0.05
+    },
+    "balanced": {
+      "max_cash_pct_per_item": 0.35,
+      "allow_dump_buy": false,
+      "allow_high_tiers": ["penny", "low", "mid", "high", "mega"],
+      "max_items_per_category": 4,
+      "max_manip_score": 0.60,
+      "max_roi_cap": 0.15,
+      "min_spread_consistency": 0.60,
+      "max_spike_zscore": 3.0,
+      "crash_1h_slope_threshold": -0.05,
+      "min_buy_sell_ratio": 0.25,
+      "max_buy_sell_ratio": 4.0,
+      "liquidity_scale_factor": 1.0,
+      "liquidity_cap_4h_fraction": 0.08
+    },
+    "aggressive": {
+      "max_cash_pct_per_item": 0.50,
+      "allow_dump_buy": true,
+      "allow_high_tiers": ["penny", "low", "mid", "high", "mega"],
+      "max_items_per_category": 8,
+      "max_manip_score": 0.75,
+      "max_roi_cap": 0.15,
+      "min_spread_consistency": 0.50,
+      "max_spike_zscore": 3.5,
+      "crash_1h_slope_threshold": -0.05,
+      "min_buy_sell_ratio": 0.20,
+      "max_buy_sell_ratio": 5.0,
+      "liquidity_scale_factor": 0.80,
+      "liquidity_cap_4h_fraction": 0.10
+    }
+  },
+  "freshness": {
+    "default_max_age_seconds": 1800,
+    "high_value_price_threshold": 50000000,
+    "high_value_max_age_seconds": 3600
+  },
+  "liquidity_qty_multiplier": 4,
+  "manip_weights": {
+    "volume_anomaly": 0.22,
+    "price_anomaly": 0.22,
+    "spread_anomaly": 0.16,
+    "trade_sparsity": 0.16,
+    "historical_clustering": 0.12,
+    "low_price_huge_margin": 0.12
+  },
+  "global_blocklist": [13190],
+  "global_blocklist_notes": {
+    "13190": "Old school bond becomes untradeable on GE purchase and requires a 10% conversion fee to make tradeable again"
+  },
+  "alch_floor_tolerance_pct": 0.02
+}

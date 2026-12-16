@@ -2,12 +2,14 @@ package com.jblors.runelitemobile;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.Gravity;
@@ -42,9 +44,10 @@ public class MainActivity extends Activity {
     private static final int TEXT = 0xFFE6E6E6;
     private static final int MUTED = 0xFF8C8C8C;
 
-    private TextView accountName, accountHint, accountAction;
+    private TextView accountName, accountHint, accountAction, updateBtn;
     private LinearLayout layoutChoice, sizeChoice, scalingChoice, gpuChoice, fpsChoice, more;
     private TextView moreToggle;
+    private boolean checkingUpdates = false;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -160,13 +163,17 @@ public class MainActivity extends Activity {
 
         LinearLayout titles = new LinearLayout(this);
         titles.setOrientation(LinearLayout.VERTICAL);
-        titles.setPadding(dp(14), 0, 0, 0);
+        titles.setPadding(dp(14), 0, dp(8), 0);
         TextView name = text("RuneLite", 28, Color.WHITE);
         name.setTypeface(Typeface.DEFAULT_BOLD);
         titles.addView(name);
         TextView sub = text("Mobile  ·  " + BuildConfig.VERSION_NAME, 14, ORANGE);
         titles.addView(sub);
-        row.addView(titles);
+        row.addView(titles, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        updateBtn = chip("Check updates", false);
+        updateBtn.setOnClickListener(v -> onCheckForUpdates());
+        row.addView(updateBtn);
         return row;
     }
 
@@ -271,6 +278,8 @@ public class MainActivity extends Activity {
                 + "--developer-mode. Loads your local plugins.", v -> launch(JvmActivity.MODE_RUNELITE_DEV)));
         more.addView(moreItem("Plugins", "Local plugins for Developer mode: import a .jar or remove one",
                 v -> showPlugins()));
+        more.addView(moreItem("Check for updates", "Check GitHub (JBlo-RS/RuneLite_Mobile) for newer builds",
+                v -> onCheckForUpdates()));
         more.addView(moreItem("View log", "Output of the last run", v -> showLog()));
         more.addView(moreItem("Share log", "Send the last run's log (as a file)", v -> shareLog()));
         more.addView(moreItem("Share boss log", "Send only the Boss Helper's fight details (as text)",
@@ -543,6 +552,101 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "Could not read file: " + e.getMessage(), Toast.LENGTH_LONG).show();
         }
         refresh();
+    }
+
+    // ------------------------------------------------------------ updates
+
+    private void onCheckForUpdates() {
+        if (checkingUpdates) return;
+        checkingUpdates = true;
+        if (updateBtn != null) {
+            updateBtn.setText("Checking...");
+            updateBtn.setEnabled(false);
+        }
+        Thread t = new Thread(() -> {
+            UpdateChecker.UpdateResult res = UpdateChecker.check(BuildConfig.VERSION_NAME);
+            runOnUiThread(() -> {
+                checkingUpdates = false;
+                if (isFinishing() || isDestroyed()) return;
+                if (updateBtn != null) {
+                    updateBtn.setEnabled(true);
+                    if (res.updateAvailable && res.latestVersion != null) {
+                        updateBtn.setText("Update v" + res.latestVersion);
+                        updateBtn.setBackground(round(0x33DC8A00, dp(10), ORANGE));
+                        updateBtn.setTextColor(ORANGE);
+                    } else {
+                        updateBtn.setText("Check updates");
+                        updateBtn.setBackground(round(0xFF2B2B2B, dp(10), 0));
+                        updateBtn.setTextColor(TEXT);
+                    }
+                }
+                showUpdateDialog(res);
+            });
+        }, "rlm-update-check");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void showUpdateDialog(UpdateChecker.UpdateResult res) {
+        if (res.error != null) {
+            new AlertDialog.Builder(this)
+                    .setTitle("Update check failed")
+                    .setMessage("Could not check GitHub for updates.\n\n" + res.error)
+                    .setPositiveButton("Open GitHub", (d, w) -> openUrl(UpdateChecker.ACTIONS_URL))
+                    .setNegativeButton("Close", null)
+                    .show();
+            return;
+        }
+
+        StringBuilder msg = new StringBuilder();
+        if (res.updateAvailable) {
+            msg.append("Installed: v").append(res.currentVersion)
+                    .append("\nLatest on GitHub: v").append(res.latestVersion);
+            if (res.apkName != null) {
+                msg.append("\nAPK: ").append(res.apkName);
+                String sz = UpdateChecker.formatSizeMb(res.apkSizeBytes);
+                if (!sz.isEmpty()) msg.append(" (").append(sz).append(")");
+            } else {
+                msg.append("\nDownload the runelite-mobile-apk artifact from the latest Actions build.");
+            }
+        } else {
+            msg.append("You are on the latest version (v").append(res.currentVersion).append(").");
+        }
+
+        if (res.latestCommitSha != null) {
+            msg.append("\n\nLatest commit: ").append(res.latestCommitSha);
+            if (res.latestCommitDate != null) msg.append(" (").append(res.latestCommitDate).append(")");
+        }
+        if (!res.recentChanges.isEmpty()) {
+            msg.append("\n\nRecent updates:");
+            for (String line : res.recentChanges) {
+                msg.append("\n• ").append(line);
+            }
+        }
+
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle(res.updateAvailable ? ("Update available: v" + res.latestVersion) : "Up to date")
+                .setMessage(msg.toString());
+
+        if (res.updateAvailable && res.downloadUrl != null && !res.downloadUrl.isEmpty()) {
+            String dlLabel = res.isDirectApk ? "Download APK" : "Download build";
+            b.setPositiveButton(dlLabel, (d, w) -> openUrl(res.downloadUrl));
+            b.setNeutralButton("View on GitHub", (d, w) -> openUrl(UpdateChecker.REPO_URL));
+            b.setNegativeButton("Later", null);
+        } else {
+            b.setPositiveButton("OK", null);
+            b.setNeutralButton("Actions builds", (d, w) -> openUrl(res.pageUrl != null ? res.pageUrl : UpdateChecker.ACTIONS_URL));
+        }
+        b.show();
+    }
+
+    private void openUrl(String url) {
+        if (url == null || url.isEmpty()) return;
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(this, "No browser found to open " + url, Toast.LENGTH_LONG).show();
+        }
     }
 
     // ------------------------------------------------------------ plugins
