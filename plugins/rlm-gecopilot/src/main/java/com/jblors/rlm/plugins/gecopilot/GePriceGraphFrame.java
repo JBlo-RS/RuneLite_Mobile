@@ -11,6 +11,7 @@ import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Font;
 import java.awt.FontMetrics;
+import java.awt.Frame;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.GraphicsEnvironment;
@@ -41,7 +42,7 @@ import javax.swing.BoxLayout;
 import javax.swing.ImageIcon;
 import javax.swing.JButton;
 import javax.swing.JComponent;
-import javax.swing.JFrame;
+import javax.swing.JDialog;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
@@ -65,7 +66,7 @@ import net.runelite.client.util.AsyncBufferedImage;
  *
  * Strictly display-only (zero game automation).
  */
-public final class GePriceGraphFrame extends JFrame
+public final class GePriceGraphFrame extends JDialog
 {
     public enum RangePreset
     {
@@ -162,13 +163,14 @@ public final class GePriceGraphFrame extends JFrame
 
     public GePriceGraphFrame(WikiMarketClient wikiClient, ItemManager itemManager, ExecutorService worker, QuantileModel quantileModel)
     {
-        super("GE Copilot - Price Graph");
+        super((Frame) null, "GE Copilot - Price Graph", false);
         this.wikiClient = wikiClient;
         this.itemManager = itemManager;
         this.worker = worker;
         this.quantileModel = quantileModel;
 
-        setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
+        setDefaultCloseOperation(JDialog.DISPOSE_ON_CLOSE);
+        setResizable(true);
         getContentPane().setBackground(BG_WINDOW);
         setLayout(new BorderLayout(0, 0));
 
@@ -190,8 +192,35 @@ public final class GePriceGraphFrame extends JFrame
         dispose();
     }
 
+    private boolean isMobileRuntime()
+    {
+        try
+        {
+            Class.forName("com.jblors.rlm.ScreenCompositor");
+            return true;
+        }
+        catch (Throwable ignored)
+        {
+            return false;
+        }
+    }
+
     private Rectangle getScreenBounds()
     {
+        // On RuneLite Mobile, ScreenCompositor.layout() returns the exact visible game canvas
+        // (excluding the off-screen RuneLite sidebar region).
+        try
+        {
+            Class<?> sc = Class.forName("com.jblors.rlm.ScreenCompositor");
+            int[] l = (int[]) sc.getMethod("layout").invoke(null);
+            if (l != null && l.length >= 4 && l[2] > 100 && l[3] > 100)
+            {
+                return new Rectangle(l[0], l[1], l[2], l[3]);
+            }
+        }
+        catch (Throwable ignored)
+        {
+        }
         try
         {
             Rectangle max = GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
@@ -209,6 +238,10 @@ public final class GePriceGraphFrame extends JFrame
 
     private boolean isCompactScreen()
     {
+        if (isMobileRuntime())
+        {
+            return true;
+        }
         Rectangle b = getScreenBounds();
         return b.width <= 1350 || b.height <= 820;
     }
@@ -216,14 +249,14 @@ public final class GePriceGraphFrame extends JFrame
     private void fitToScreen()
     {
         Rectangle bounds = getScreenBounds();
-        boolean compact = bounds.width <= 1350 || bounds.height <= 820;
-        int maxW = Math.max(420, bounds.width - 36);
-        int maxH = Math.max(280, bounds.height - 44);
-        int targetW = compact ? Math.min((int) (bounds.width * 0.80), 820) : 980;
-        int targetH = compact ? Math.min((int) (bounds.height * 0.78), 470) : 580;
-        int w = Math.max(420, Math.min(targetW, maxW));
-        int h = Math.max(280, Math.min(targetH, maxH));
-        setMinimumSize(new Dimension(Math.min(420, w), Math.min(280, h)));
+        boolean compact = isCompactScreen();
+        int maxW = Math.max(360, bounds.width - 48);
+        int maxH = Math.max(260, bounds.height - 48);
+        int targetW = compact ? Math.min((int) (bounds.width * 0.78), 660) : 980;
+        int targetH = compact ? Math.min((int) (bounds.height * 0.76), 410) : 580;
+        int w = Math.max(360, Math.min(targetW, maxW));
+        int h = Math.max(260, Math.min(targetH, maxH));
+        setMinimumSize(new Dimension(Math.min(360, w), Math.min(260, h)));
         setSize(w, h);
         int x = bounds.x + Math.max(0, (bounds.width - w) / 2);
         int y = bounds.y + Math.max(0, (bounds.height - h) / 2);
@@ -365,10 +398,11 @@ public final class GePriceGraphFrame extends JFrame
 
         if (compact)
         {
-            JPanel row1 = new JPanel(new BorderLayout(6, 0));
+            // Place red Close button on the top-left so it is ALWAYS visible and reachable on mobile/tablet
+            JPanel row1 = new JPanel(new BorderLayout(8, 0));
             row1.setOpaque(false);
+            row1.add(closeBtn, BorderLayout.WEST);
             row1.add(left, BorderLayout.CENTER);
-            row1.add(closeBtn, BorderLayout.EAST);
             outer.add(row1);
             outer.add(Box.createVerticalStrut(4));
             outer.add(controls);
@@ -399,7 +433,7 @@ public final class GePriceGraphFrame extends JFrame
         );
         sp.setBorder(BorderFactory.createMatteBorder(0, 1, 0, 0, BORDER_COL));
         sp.getViewport().setBackground(BG_SIDEBAR);
-        int sideW = isCompactScreen() ? 190 : 228;
+        int sideW = isCompactScreen() ? 168 : 228;
         sp.setPreferredSize(new Dimension(sideW, 0));
         sp.getVerticalScrollBar().setUnitIncrement(16);
         return sp;
