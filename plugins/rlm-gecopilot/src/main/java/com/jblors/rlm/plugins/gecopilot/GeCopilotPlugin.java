@@ -1422,6 +1422,18 @@ public final class GeCopilotPlugin extends Plugin
         {
             text = "GE Copilot: Abort Slot " + (top.slot + 1) + " (" + name + ")";
         }
+        else if ("unpack".equalsIgnoreCase(top.type))
+        {
+            text = "GE Copilot: Unpack " + nf.format(top.qty) + " " + name + " at GE Clerk -> sell pieces";
+        }
+        else if ("pack".equalsIgnoreCase(top.type))
+        {
+            text = "GE Copilot: Pack " + nf.format(top.qty) + " " + name + " at GE Clerk -> then sell set";
+        }
+        else if ("decant".equalsIgnoreCase(top.type))
+        {
+            text = "GE Copilot: Decant " + nf.format(top.qty) + " " + name + " at Bob Barter -> sell (4)";
+        }
         else
         {
             return;

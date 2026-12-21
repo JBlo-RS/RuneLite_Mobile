@@ -354,6 +354,67 @@ public class AntiCrowdArbSwingTest
     }
 
     @Test
+    public void testArbitrageUnpackGuidesClerkThenPricesEachPiece()
+    {
+        WikiMarketClient wiki = new WikiMarketClient(new OkHttpClient(), new Gson());
+
+        // Oathplate UNPACK profitable: Set @ 220M, pieces = 75M + 85M + 72M = 232M (after 2% tax = 227.36M -> +7.36M profit!)
+        seedArbItem(wiki, 30760, "Oathplate armour set", true, 8, 219_500_000L, 220_500_000L, 10L, 10L);
+        seedArbItem(wiki, 30750, "Oathplate helm", true, 8, 74_500_000L, 75_500_000L, 15L, 15L);
+        seedArbItem(wiki, 30753, "Oathplate chest", true, 8, 84_500_000L, 85_500_000L, 15L, 15L);
+        seedArbItem(wiki, 30756, "Oathplate legs", true, 8, 71_500_000L, 72_500_000L, 15L, 15L);
+
+        ArbitrageEngine arb = new ArbitrageEngine(GeMaths.getTaxExemptIds());
+
+        // Step 1: Set just BOUGHT in slot 0 -> MUST say "unpack", NOT "sell" back for 0 profit!
+        PortfolioState psBought = new PortfolioState();
+        psBought.members = true;
+        psBought.coins = 100_000_000L;
+        psBought.offers.add(new OpenOffer(0, 30760, "BOUGHT", 220_000_000L, 1, 1, 220_000_000L, NOW - 60L));
+
+        AllocationResult resBought = arb.allocate(
+            psBought, wiki, new BuyLimitTracker(), NOW,
+            Collections.emptySet(), Collections.emptySet(), Collections.emptyMap(),
+            false, null, null
+        );
+        Assert.assertFalse(resBought.suggestions.isEmpty());
+        Assert.assertEquals("Bought unpack-set must suggest unpack, not sell", "unpack", resBought.suggestions.get(0).type);
+        Assert.assertEquals(30760, resBought.suggestions.get(0).itemId);
+        Assert.assertTrue("Unpack profit should be positive", resBought.suggestions.get(0).expectedProfit > 5_000_000L);
+        Assert.assertTrue("Why drawer should list Oathplate helm sell price",
+            resBought.suggestions.get(0).passedFilters.stream().anyMatch(s -> s.contains("Oathplate helm")));
+
+        // Step 2: Collected boxed set in inventory -> still says "unpack"!
+        PortfolioState psHeldSet = new PortfolioState();
+        psHeldSet.members = true;
+        psHeldSet.coins = 100_000_000L;
+        psHeldSet.inventory.put(30760, 1);
+        AllocationResult resHeldSet = arb.allocate(
+            psHeldSet, wiki, new BuyLimitTracker(), NOW,
+            Collections.emptySet(), Collections.emptySet(), Collections.singletonMap(30760, 220_000_000L),
+            false, null, null
+        );
+        Assert.assertEquals("Held unpack-set must suggest unpack", "unpack", resHeldSet.suggestions.get(0).type);
+
+        // Step 3: Player unpacked at GE Clerk -> holds helm, chest, legs in inventory -> MUST suggest selling ALL 3 pieces!
+        PortfolioState psUnpacked = new PortfolioState();
+        psUnpacked.members = true;
+        psUnpacked.coins = 100_000_000L;
+        psUnpacked.inventory.put(30750, 1);
+        psUnpacked.inventory.put(30753, 1);
+        psUnpacked.inventory.put(30756, 1);
+        AllocationResult resUnpacked = arb.allocate(
+            psUnpacked, wiki, new BuyLimitTracker(), NOW,
+            Collections.emptySet(), Collections.emptySet(), Collections.emptyMap(),
+            false, null, null
+        );
+        long sellPiecesCount = resUnpacked.suggestions.stream()
+            .filter(s -> "sell".equals(s.type) && (s.itemId == 30750 || s.itemId == 30753 || s.itemId == 30756))
+            .count();
+        Assert.assertEquals("After unpacking, all 3 individual Oathplate pieces must get sell suggestions", 3L, sellPiecesCount);
+    }
+
+    @Test
     public void testSwingEngineFindsHealthyDipAndRejectsDowntrendAndPeak()
     {
         WikiMarketClient wiki = new WikiMarketClient(new OkHttpClient(), new Gson());

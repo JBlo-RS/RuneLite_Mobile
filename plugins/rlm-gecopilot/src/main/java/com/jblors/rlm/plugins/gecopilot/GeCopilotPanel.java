@@ -963,7 +963,22 @@ public final class GeCopilotPanel extends PluginPanel
             verb = "reprice".equalsIgnoreCase(cur.type) ? "Modify (Cut Loss)" : "Cut Loss";
         }
         actionTitleLabel.setText("<html><body style='width:140px'>" + verb + " " + NF.format(cur.qty) + " x " + escapeHtml(cur.itemName) + "</body></html>");
-        priceLineLabel.setText("for " + NF.format(cur.price) + " gp  (Slot " + (cur.slot + 1) + ")");
+        if ("unpack".equalsIgnoreCase(cur.type))
+        {
+            priceLineLabel.setText("at GE Clerk (Sets) -> sell pieces");
+        }
+        else if ("pack".equalsIgnoreCase(cur.type))
+        {
+            priceLineLabel.setText("at GE Clerk (Sets) -> then sell set");
+        }
+        else if ("decant".equalsIgnoreCase(cur.type))
+        {
+            priceLineLabel.setText("at Bob Barter (GE SW) -> sell (4)");
+        }
+        else
+        {
+            priceLineLabel.setText("for " + NF.format(cur.price) + " gp  (Slot " + (cur.slot + 1) + ")");
+        }
 
         String profPrefix = cur.expectedProfit >= 0 ? "+" : "";
         String etaText = cur.etaMin >= 120

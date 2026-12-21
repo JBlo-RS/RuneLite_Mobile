@@ -312,6 +312,57 @@ public final class ArbitrageEngine
             }
         }
 
+        // Resolve all GE Item Sets up front with live net proceeds for boxed Set vs unpacked Pieces
+        Map<Integer, List<ItemMapping>> resolvedSetComponents = new HashMap<>();
+        Map<Integer, ItemMapping> setById = new HashMap<>();
+        Map<Integer, Boolean> unpackBeatsPackBySetId = new HashMap<>();
+        Map<Integer, Long> piecesNetRevBySetId = new HashMap<>();
+        Map<Integer, Long> setNetRevBySetId = new HashMap<>();
+        for (SetRecipe recipe : ITEM_SET_RECIPES)
+        {
+            ItemMapping setMap = byLowerName.get(recipe.setName.toLowerCase(Locale.ROOT));
+            if (setMap == null) continue;
+            List<ItemMapping> comps = new ArrayList<>(recipe.componentNames.size());
+            boolean ok = true;
+            for (String cname : recipe.componentNames)
+            {
+                ItemMapping cm = byLowerName.get(cname.toLowerCase(Locale.ROOT));
+                if (cm == null)
+                {
+                    ok = false;
+                    break;
+                }
+                comps.add(cm);
+            }
+            if (!ok || comps.isEmpty()) continue;
+            resolvedSetComponents.put(setMap.id, comps);
+            setById.put(setMap.id, setMap);
+
+            LegQuote sq = wiki != null ? buildLegQuote(wiki, setMap, nowSec, 240.0) : null;
+            if (sq != null)
+            {
+                long sNet = sq.sellPrice - GeMaths.geTax(sq.sellPrice, setMap.id, taxExempt);
+                long pNet = 0L;
+                boolean allCompQ = true;
+                for (ItemMapping cm : comps)
+                {
+                    LegQuote cq = buildLegQuote(wiki, cm, nowSec, 240.0);
+                    if (cq == null)
+                    {
+                        allCompQ = false;
+                        break;
+                    }
+                    pNet += (cq.sellPrice - GeMaths.geTax(cq.sellPrice, cm.id, taxExempt));
+                }
+                if (allCompQ)
+                {
+                    setNetRevBySetId.put(setMap.id, sNet);
+                    piecesNetRevBySetId.put(setMap.id, pNet);
+                    unpackBeatsPackBySetId.put(setMap.id, pNet > sNet);
+                }
+            }
+        }
+
         // 1. Manage open GE offers (patient arbitrage timers)
         for (OpenOffer o : activeOffers)
         {
@@ -328,6 +379,49 @@ public final class ArbitrageEngine
             if ("BOUGHT".equals(st) && o.filled > 0)
             {
                 long avgBuy = o.spent > 0L ? (o.spent / o.filled) : o.price;
+                // If this BOUGHT item is a boxed GE Set where unpacking into pieces pays more than selling boxed,
+                // tell the player to collect & unpack at GE Clerk instead of selling the set back for 0 profit!
+                if (!sellOnly && Boolean.TRUE.equals(unpackBeatsPackBySetId.get(iid)) && resolvedSetComponents.containsKey(iid))
+                {
+                    suggestions.add(buildUnpackSuggestion(
+                        wiki, setById.get(iid), resolvedSetComponents.get(iid), o.filled, avgBuy, nowSec
+                    ));
+                    continue;
+                }
+                // If this BOUGHT item is a raw (1)/(2)/(3) potion that profits from Bob Barter decanting to (4)
+                ItemMapping boughtMap = mappings.get(iid);
+                if (!sellOnly && boughtMap != null && isProfitableRawPotionToDecant(wiki, boughtMap, byLowerName, nowSec))
+                {
+                    Suggestion decantS = buildDecantSuggestion(wiki, boughtMap, byLowerName, o.filled, avgBuy, nowSec);
+                    if (decantS != null)
+                    {
+                        suggestions.add(decantS);
+                        continue;
+                    }
+                }
+                // Skip individual sell prompt for a BOUGHT Pack piece if we're assembling a Pack set
+                boolean isPackPiece = false;
+                if (!sellOnly)
+                {
+                    for (Map.Entry<Integer, List<ItemMapping>> se : resolvedSetComponents.entrySet())
+                    {
+                        if (Boolean.TRUE.equals(unpackBeatsPackBySetId.get(se.getKey()))) continue;
+                        for (ItemMapping cm : se.getValue())
+                        {
+                            if (cm.id == iid)
+                            {
+                                isPackPiece = true;
+                                break;
+                            }
+                        }
+                        if (isPackPiece) break;
+                    }
+                }
+                if (isPackPiece)
+                {
+                    continue;
+                }
+
                 long beSell = AlphaV5Engine.breakEvenSell(avgBuy, iid, taxExempt);
                 long targetSell = sellOnly ? Math.max(1L, curHigh - 1L) : Math.max(beSell, curHigh);
                 long expP = GeMaths.netMargin(avgBuy, targetSell, iid, taxExempt) * o.filled;
@@ -341,7 +435,7 @@ public final class ArbitrageEngine
                 s.expectedProfit = expP;
                 s.etaMin = 15;
                 s.confidence = 0.82;
-                s.reason = "Buy complete · decant/unpack/pack first if arb leg, or sell @ " + NF.format(targetSell) + " gp";
+                s.reason = "Buy complete · sell @ " + NF.format(targetSell) + " gp";
                 s.sellTarget = targetSell;
                 s.tier = "Arb";
                 suggestions.add(s);
@@ -433,51 +527,76 @@ public final class ArbitrageEngine
             }
         }
 
-        // Identify components being assembled into an in-progress GE Set Pack (so we don't sell them prematurely)
-        // and map boxed Set IDs -> component cost estimates so boxed sets get accurate sell targets & profits!
+        // Protect ONLY components of a set where PACK beats UNPACK (so unpacked pieces from an Unpack play
+        // are NEVER blocked from selling!). Also emit a "Pack" instruction if all pieces of a Pack set are held.
         Set<Integer> packComponentsInProgress = new HashSet<>();
-        Map<Integer, List<ItemMapping>> resolvedSetComponents = new HashMap<>();
-        for (SetRecipe recipe : ITEM_SET_RECIPES)
+        if (!sellOnly)
         {
-            ItemMapping setMap = byLowerName.get(recipe.setName.toLowerCase(Locale.ROOT));
-            if (setMap == null) continue;
-            List<ItemMapping> comps = new ArrayList<>(recipe.componentNames.size());
-            boolean ok = true;
-            for (String cname : recipe.componentNames)
+            for (Map.Entry<Integer, List<ItemMapping>> se : resolvedSetComponents.entrySet())
             {
-                ItemMapping cm = byLowerName.get(cname.toLowerCase(Locale.ROOT));
-                if (cm == null)
+                int setId = se.getKey();
+                List<ItemMapping> comps = se.getValue();
+                boolean unpackBetter = Boolean.TRUE.equals(unpackBeatsPackBySetId.get(setId));
+                if (unpackBetter)
                 {
-                    ok = false;
-                    break;
+                    // Unpack beats Pack: if player holds individual pieces, let Step 2 sell every piece immediately!
+                    continue;
                 }
-                comps.add(cm);
-            }
-            if (!ok || comps.isEmpty()) continue;
-            resolvedSetComponents.put(setMap.id, comps);
 
-            int buyingOtherPieces = 0;
-            int heldPieces = 0;
-            for (ItemMapping cm : comps)
-            {
-                if (openBuyingIds.contains(cm.id)) buyingOtherPieces++;
-                if (held.getOrDefault(cm.id, 0L) > 0L) heldPieces++;
-            }
-            // If the player is actively buying pieces of this set or already holds >= 2 pieces to pack,
-            // keep the held pieces out of auto-sell so they can finish boxing the set.
-            if (buyingOtherPieces > 0 || heldPieces >= 2)
-            {
+                int buyingOtherPieces = 0;
+                int heldPieces = 0;
+                long minHeldAllPieces = Long.MAX_VALUE;
                 for (ItemMapping cm : comps)
                 {
-                    packComponentsInProgress.add(cm.id);
+                    if (openBuyingIds.contains(cm.id)) buyingOtherPieces++;
+                    long hq = held.getOrDefault(cm.id, 0L);
+                    if (hq > 0L) heldPieces++;
+                    if (hq < minHeldAllPieces) minHeldAllPieces = hq;
+                }
+
+                if (minHeldAllPieces > 0L && minHeldAllPieces < Long.MAX_VALUE)
+                {
+                    // Player holds EVERY piece needed to box this Pack set right now!
+                    long estCost = estimateBoxedSetCostBasis(comps, costs, latestMap, 0L);
+                    long setNet = setNetRevBySetId.getOrDefault(setId, 0L);
+                    long expP = estCost > 0L && setNet > 0L ? (setNet - estCost) * minHeldAllPieces : 0L;
+                    ItemMapping setMap = setById.get(setId);
+                    Suggestion packS = new Suggestion();
+                    packS.type = "pack";
+                    packS.slot = -1;
+                    packS.itemId = setId;
+                    packS.itemName = setMap != null ? setMap.name : ("Set #" + setId);
+                    packS.price = setNet > 0L ? setNet : 0L;
+                    packS.qty = minHeldAllPieces;
+                    packS.expectedProfit = expP;
+                    packS.etaMin = 2;
+                    packS.confidence = 0.95;
+                    packS.reason = "All " + comps.size() + " pieces ready · right-click GE Clerk -> Sets to pack, then sell";
+                    packS.tier = "Pack";
+                    for (ItemMapping cm : comps)
+                    {
+                        packS.passedFilters.add("[READY x" + held.getOrDefault(cm.id, 0L) + "] " + cm.name);
+                    }
+                    suggestions.add(packS);
+                }
+
+                if (buyingOtherPieces > 0 || heldPieces >= 2)
+                {
+                    for (ItemMapping cm : comps)
+                    {
+                        packComponentsInProgress.add(cm.id);
+                    }
                 }
             }
         }
 
-        // Sell finished held items (boxed sets like Virtus armour set, decanted (4) potions, unpacked pieces, etc.)
+        // Handle held items:
+        // - Boxed Set where UNPACK beats PACK -> suggest "Unpack at GE Clerk" (with every piece's sell price!)
+        // - Raw (1)/(2)/(3) potion where Decant beats selling raw -> suggest "Decant at Bob Barter"
+        // - Everything else (boxed Pack set like Virtus, unpacked pieces like Oathplate helm/chest/legs,
+        //   decanted (4) potions) -> suggest immediate SELL with exact live price!
         List<Map.Entry<Integer, Long>> heldSorted = new ArrayList<>(held.entrySet());
         heldSorted.sort((a, b) -> {
-            // Prioritize boxed GE item sets first, then highest total value
             boolean aSet = resolvedSetComponents.containsKey(a.getKey());
             boolean bSet = resolvedSetComponents.containsKey(b.getKey());
             if (aSet != bSet) return aSet ? -1 : 1;
@@ -490,7 +609,6 @@ public final class ArbitrageEngine
 
         for (Map.Entry<Integer, Long> e : heldSorted)
         {
-            if (freeSlots.isEmpty()) break;
             int iid = e.getKey();
             long qty = e.getValue();
             if (blocked.contains(iid) || skipped.contains(iid)) continue;
@@ -502,11 +620,33 @@ public final class ArbitrageEngine
             ItemMapping m = mappings.get(iid);
             if (!effectiveMembers && m != null && m.members) continue;
 
-            // Skip raw (1)/(2)/(3) dose potions in normal Arb mode if Bob Barter decanting to (4) is profitable
-            if (!sellOnly && m != null && m.name != null && isProfitableRawPotionToDecant(wiki, m, byLowerName, nowSec))
+            // Boxed Set held in inventory where UNPACK pays more than selling boxed -> Unpack instruction!
+            if (!sellOnly && resolvedSetComponents.containsKey(iid) && Boolean.TRUE.equals(unpackBeatsPackBySetId.get(iid)))
             {
+                Long knownCost = costs.get(iid);
+                long buyCost = (knownCost != null && knownCost > 0L) ? knownCost : (lp.low != null ? lp.low : lp.high);
+                suggestions.add(buildUnpackSuggestion(
+                    wiki, setById.get(iid), resolvedSetComponents.get(iid), qty, buyCost, nowSec
+                ));
+                activeItemIds.add(iid);
                 continue;
             }
+
+            // Raw (1)/(2)/(3) dose potions in inventory where Bob Barter decanting to (4) pays more -> Decant instruction!
+            if (!sellOnly && m != null && m.name != null && isProfitableRawPotionToDecant(wiki, m, byLowerName, nowSec))
+            {
+                Long knownCost = costs.get(iid);
+                long buyCost = (knownCost != null && knownCost > 0L) ? knownCost : (lp.low != null ? lp.low : lp.high);
+                Suggestion decantS = buildDecantSuggestion(wiki, m, byLowerName, qty, buyCost, nowSec);
+                if (decantS != null)
+                {
+                    suggestions.add(decantS);
+                    activeItemIds.add(iid);
+                }
+                continue;
+            }
+
+            if (freeSlots.isEmpty()) continue;
 
             LegQuote sellQuote = (wiki != null && m != null) ? buildLegQuote(wiki, m, nowSec, 240.0) : null;
             long marketSell = sellQuote != null ? sellQuote.sellPrice : Math.max(1L, lp.high - 1L);
@@ -1255,6 +1395,94 @@ public final class ArbitrageEngine
         long sellRawRev = inPerBatch * (inQ.sellPrice - GeMaths.geTax(inQ.sellPrice, heldItem.id, taxExempt));
         long decantRev = outPerBatch * (outQ.sellPrice - GeMaths.geTax(outQ.sellPrice, fourDose.id, taxExempt));
         return decantRev > sellRawRev;
+    }
+
+    private Suggestion buildUnpackSuggestion(
+        WikiMarketClient wiki,
+        ItemMapping setMap,
+        List<ItemMapping> comps,
+        long qty,
+        long buyCostPerSet,
+        long nowSec
+    )
+    {
+        long piecesNet = 0L;
+        long totalTax = 0L;
+        List<String> lines = new ArrayList<>();
+        lines.add("1. Collect & right-click GE Clerk -> Sets -> Unpack " + qty + " x " + (setMap != null ? setMap.name : "Set"));
+        lines.add("2. Sell unpacked pieces (GE Copilot will auto-price each once unpacked):");
+        for (ItemMapping cm : comps)
+        {
+            LegQuote cq = wiki != null ? buildLegQuote(wiki, cm, nowSec, 240.0) : null;
+            LatestPrice clp = wiki != null ? wiki.getLatestPrices().get(cm.id) : null;
+            long sp = cq != null ? cq.sellPrice : (clp != null && clp.high != null ? Math.max(1L, clp.high - 1L) : 0L);
+            long tx = sp > 0L ? GeMaths.geTax(sp, cm.id, taxExempt) : 0L;
+            piecesNet += Math.max(0L, sp - tx);
+            totalTax += tx;
+            lines.add("   Sell " + qty + " x " + cm.name + " @ " + NF.format(sp) + " gp (2% tax " + NF.format(tx * qty) + ")");
+        }
+        long expP = (piecesNet - buyCostPerSet) * qty;
+        lines.add("Pieces net total: " + NF.format(piecesNet * qty) + " gp | Est. profit: " + (expP >= 0L ? "+" : "") + NF.format(expP) + " gp");
+
+        Suggestion s = new Suggestion();
+        s.type = "unpack";
+        s.slot = -1;
+        s.itemId = setMap != null ? setMap.id : 0;
+        s.itemName = setMap != null ? setMap.name : "Item set";
+        s.price = piecesNet;
+        s.qty = qty;
+        s.expectedProfit = expP;
+        s.etaMin = 2;
+        s.confidence = 0.95;
+        s.reason = "Unpack at GE Clerk -> sell " + comps.size() + " pieces individually (tap Why for prices)";
+        s.sellTarget = piecesNet;
+        s.tier = "Unpack";
+        s.passedFilters.addAll(lines);
+        return s;
+    }
+
+    private Suggestion buildDecantSuggestion(
+        WikiMarketClient wiki,
+        ItemMapping heldItem,
+        Map<String, ItemMapping> byLowerName,
+        long qty,
+        long buyCostPerPot,
+        long nowSec
+    )
+    {
+        Matcher matcher = POTION_DOSE_PATTERN.matcher(heldItem.name.trim());
+        if (!matcher.matches()) return null;
+        String base = matcher.group(1).trim();
+        int dose = Integer.parseInt(matcher.group(2));
+        ItemMapping fourDose = byLowerName.get((base + "(4)").toLowerCase(Locale.ROOT));
+        if (fourDose == null) return null;
+
+        LegQuote outQ = buildLegQuote(wiki, fourDose, nowSec, 240.0);
+        if (outQ == null) return null;
+
+        long outQty = (qty * (long) dose) / 4L;
+        if (outQty <= 0L) return null;
+        long outTax = GeMaths.geTax(outQ.sellPrice, fourDose.id, taxExempt);
+        long netRev = outQty * (outQ.sellPrice - outTax);
+        long expP = netRev - (qty * buyCostPerPot);
+
+        Suggestion s = new Suggestion();
+        s.type = "decant";
+        s.slot = -1;
+        s.itemId = heldItem.id;
+        s.itemName = heldItem.name;
+        s.price = outQ.sellPrice;
+        s.qty = qty;
+        s.expectedProfit = expP;
+        s.etaMin = 2;
+        s.confidence = 0.95;
+        s.reason = "Decant at Bob Barter (GE SW) -> " + NF.format(outQty) + " x " + fourDose.name + " @ " + NF.format(outQ.sellPrice) + " gp";
+        s.sellTarget = outQ.sellPrice;
+        s.tier = "Decant";
+        s.passedFilters.add("1. Take noted " + NF.format(qty) + " x " + heldItem.name + " to Bob Barter (GE SW)");
+        s.passedFilters.add("2. Decant into " + NF.format(outQty) + " x " + fourDose.name);
+        s.passedFilters.add("3. Sell " + NF.format(outQty) + " x " + fourDose.name + " @ " + NF.format(outQ.sellPrice) + " gp (2% tax " + NF.format(outTax * outQty) + ")");
+        return s;
     }
 
     private LegQuote buildLegQuote(WikiMarketClient wiki, ItemMapping mapping, long nowSec, double maxAgeMin)
