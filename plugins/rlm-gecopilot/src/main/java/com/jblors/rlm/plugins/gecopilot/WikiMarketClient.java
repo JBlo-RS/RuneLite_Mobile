@@ -169,17 +169,40 @@ public final class WikiMarketClient
             Map<Long, PriceBucket> map = buckets1h.computeIfAbsent(e.getKey(), k -> new ConcurrentHashMap<>());
             for (PriceBucket b : e.getValue())
             {
-                map.put(b.timestamp, b);
+                if (b != null && b.timestamp > 0L)
+                {
+                    map.put(b.timestamp, b);
+                }
+            }
+        }
+    }
+
+    public void loadCached5m(Map<Integer, List<PriceBucket>> cached)
+    {
+        if (cached == null || cached.isEmpty())
+        {
+            return;
+        }
+        for (Map.Entry<Integer, List<PriceBucket>> e : cached.entrySet())
+        {
+            Map<Long, PriceBucket> map = buckets5m.computeIfAbsent(e.getKey(), k -> new ConcurrentHashMap<>());
+            for (PriceBucket b : e.getValue())
+            {
+                if (b != null && b.timestamp > 0L)
+                {
+                    map.put(b.timestamp, b);
+                }
             }
         }
     }
 
     /**
-     * Compact cache export: keeps only the last 36h of non-empty buckets so mobile JSON save/load stays fast & small.
+     * Compact cache export: keeps the last 7 days (168h) of non-empty hourly buckets for
+     * Alpha v5 7d features and Overnight/Daily-Cycle Swing Mode (gzipped on disk).
      */
     public Map<Integer, List<PriceBucket>> exportHourlyCache(long now)
     {
-        long cutoff = now - 36L * 3600L;
+        long cutoff = now - 168L * 3600L;
         Map<Integer, List<PriceBucket>> out = new HashMap<>();
         for (Map.Entry<Integer, Map<Long, PriceBucket>> e : buckets1h.entrySet())
         {
@@ -197,6 +220,70 @@ public final class WikiMarketClient
             }
         }
         return out;
+    }
+
+    /**
+     * Compact 5-minute cache export: keeps the last 6.5h (78 bars) of non-empty 5m buckets so
+     * Alpha v5 starts with its full 72-bar (6h) grid warm instead of cold-start blind.
+     */
+    public Map<Integer, List<PriceBucket>> export5mCache(long now)
+    {
+        long cutoff = now - 78L * 300L;
+        Map<Integer, List<PriceBucket>> out = new HashMap<>();
+        for (Map.Entry<Integer, Map<Long, PriceBucket>> e : buckets5m.entrySet())
+        {
+            List<PriceBucket> kept = new ArrayList<>();
+            for (PriceBucket b : e.getValue().values())
+            {
+                if (b.timestamp >= cutoff && (b.highPriceVolume + b.lowPriceVolume) > 0)
+                {
+                    kept.add(b);
+                }
+            }
+            if (!kept.isEmpty())
+            {
+                out.put(e.getKey(), kept);
+            }
+        }
+        return out;
+    }
+
+    public int get5mCoverageCount(int itemId, long now)
+    {
+        Map<Long, PriceBucket> m = buckets5m.get(itemId);
+        if (m == null || m.isEmpty())
+        {
+            return 0;
+        }
+        long cutoff = now - 72L * 300L;
+        int cnt = 0;
+        for (Long ts : m.keySet())
+        {
+            if (ts != null && ts >= cutoff)
+            {
+                cnt++;
+            }
+        }
+        return cnt;
+    }
+
+    public int get1hCoverageCount(int itemId, long now)
+    {
+        Map<Long, PriceBucket> m = buckets1h.get(itemId);
+        if (m == null || m.isEmpty())
+        {
+            return 0;
+        }
+        long cutoff = now - 168L * 3600L;
+        int cnt = 0;
+        for (Long ts : m.keySet())
+        {
+            if (ts != null && ts >= cutoff)
+            {
+                cnt++;
+            }
+        }
+        return cnt;
     }
 
     private String fetchRaw(String path) throws IOException
@@ -315,33 +402,51 @@ public final class WikiMarketClient
     }
 
     /**
-     * Progressive 24h hourly backfill with per-step progress callback and batch recompute callback.
+     * Progressive history backfill:
+     * - Phase A1: last 12 completed 5m snapshots (1h) so immediate features unlock fast.
+     * - Phase B1: missing 24h hourly snapshots so daily baseline & swing mode unlock quickly.
+     * - Phase A2: remaining 5m snapshots up to 72 bars (6h) so Alpha v5's 72-bar grid is 100% warm.
+     * - Phase B2: remaining hourly snapshots up to 168h (7 days) for Swing Mode & 7d Alpha v5 features.
      */
     public void backfill24hIfNeeded(long now, Consumer<String> progress, Runnable onBatchReady)
+    {
+        backfillHistoryIfNeeded(now, progress, onBatchReady, null);
+    }
+
+    public void backfillHistoryIfNeeded(long now, Consumer<String> progress, Runnable onBatchReady, Runnable onPhaseSaved)
     {
         if (initialBackfillDone)
         {
             return;
         }
-        // Phase A: backfill last 12 completed 5m bulk snapshots (1h of 5m history for all ~4,000 items!)
+        // Phase A1: backfill last 12 completed 5m bulk snapshots (1h of 5m history)
         long current5m = (now / 300L) * 300L;
         Map<Long, PriceBucket> canary5 = buckets5m.get(560);
-        List<Long> missing5 = new ArrayList<>();
-        for (int k = 1; k <= 12; k++)
+        List<Long> missing5Fast = new ArrayList<>();
+        List<Long> missing5Deep = new ArrayList<>();
+        for (int k = 1; k <= 72; k++)
         {
             long ts = current5m - k * 300L;
             if (canary5 == null || !canary5.containsKey(ts))
             {
-                missing5.add(ts);
+                if (k <= 12)
+                {
+                    missing5Fast.add(ts);
+                }
+                else
+                {
+                    missing5Deep.add(ts);
+                }
             }
         }
         int done5 = 0;
-        for (long ts : missing5)
+        for (long ts : missing5Fast)
         {
+            if (Thread.currentThread().isInterrupted()) return;
             done5++;
             if (progress != null)
             {
-                progress.accept("Loading 5m history (" + done5 + "/" + missing5.size() + ")...");
+                progress.accept("Loading 5m history (" + done5 + "/" + missing5Fast.size() + ")...");
             }
             try
             {
@@ -352,31 +457,40 @@ public final class WikiMarketClient
                 log.debug("Skipped 5m ts={}: {}", ts, ex.getMessage());
             }
         }
-        if (onBatchReady != null && !missing5.isEmpty())
+        if (onBatchReady != null && !missing5Fast.isEmpty())
         {
             onBatchReady.run();
         }
 
-        // Phase B: backfill missing 24h hourly snapshots
+        // Phase B1: backfill missing 24h hourly snapshots
         long currentHour = (now / 3600L) * 3600L;
-        List<Long> missing = new ArrayList<>();
+        List<Long> missing1hFast = new ArrayList<>();
+        List<Long> missing1hDeep = new ArrayList<>();
         Map<Long, PriceBucket> canary = buckets1h.get(560);
-        for (int h = 1; h <= 24; h++)
+        for (int h = 1; h <= 168; h++)
         {
             long ts = currentHour - h * 3600L;
             if (canary == null || !canary.containsKey(ts))
             {
-                missing.add(ts);
+                if (h <= 24)
+                {
+                    missing1hFast.add(ts);
+                }
+                else
+                {
+                    missing1hDeep.add(ts);
+                }
             }
         }
-        int total = missing.size();
-        int done = 0;
-        for (long ts : missing)
+        int total1hFast = missing1hFast.size();
+        int done1h = 0;
+        for (long ts : missing1hFast)
         {
-            done++;
+            if (Thread.currentThread().isInterrupted()) return;
+            done1h++;
             if (progress != null)
             {
-                progress.accept("Loading 24h history (" + done + "/" + total + ")...");
+                progress.accept("Loading 24h history (" + done1h + "/" + total1hFast + ")...");
             }
             try
             {
@@ -386,8 +500,71 @@ public final class WikiMarketClient
             {
                 log.debug("Skipped 1h ts={}: {}", ts, ex.getMessage());
             }
-            // Refresh suggestions partway through (at 6h and 12h) so results appear quickly!
-            if (onBatchReady != null && (done == 6 || done == 12))
+            if (onBatchReady != null && (done1h == 6 || done1h == 12))
+            {
+                onBatchReady.run();
+            }
+        }
+        if (onBatchReady != null && !missing1hFast.isEmpty())
+        {
+            onBatchReady.run();
+        }
+        if (onPhaseSaved != null && (!missing5Fast.isEmpty() || !missing1hFast.isEmpty()))
+        {
+            onPhaseSaved.run();
+        }
+
+        // Phase A2: complete full 6h (72-bar) 5m history so Alpha v5 has zero cold-start blind spot
+        int done5Deep = 0;
+        for (long ts : missing5Deep)
+        {
+            if (Thread.currentThread().isInterrupted()) return;
+            done5Deep++;
+            if (progress != null && (done5Deep == 1 || done5Deep % 6 == 0 || done5Deep == missing5Deep.size()))
+            {
+                progress.accept("Warming 6h 5m bars (" + done5Deep + "/" + missing5Deep.size() + ")...");
+            }
+            try
+            {
+                fetchBucket("/5m?timestamp=" + ts, buckets5m, ts);
+            }
+            catch (Throwable ex)
+            {
+                log.debug("Skipped deep 5m ts={}: {}", ts, ex.getMessage());
+            }
+            if (onBatchReady != null && (done5Deep % 20 == 0))
+            {
+                onBatchReady.run();
+            }
+        }
+        if (onBatchReady != null && !missing5Deep.isEmpty())
+        {
+            onBatchReady.run();
+        }
+        if (onPhaseSaved != null && !missing5Deep.isEmpty())
+        {
+            onPhaseSaved.run();
+        }
+
+        // Phase B2: extend hourly history up to 7 days (168h) for Swing Mode & 7d Alpha v5 features
+        int done1hDeep = 0;
+        for (long ts : missing1hDeep)
+        {
+            if (Thread.currentThread().isInterrupted()) return;
+            done1hDeep++;
+            if (progress != null && (done1hDeep == 1 || done1hDeep % 12 == 0 || done1hDeep == missing1hDeep.size()))
+            {
+                progress.accept("Loading 7d history (" + done1hDeep + "/" + missing1hDeep.size() + ")...");
+            }
+            try
+            {
+                fetchBucket("/1h?timestamp=" + ts, buckets1h, ts);
+            }
+            catch (Throwable ex)
+            {
+                log.debug("Skipped deep 1h ts={}: {}", ts, ex.getMessage());
+            }
+            if (onBatchReady != null && (done1hDeep % 48 == 0))
             {
                 onBatchReady.run();
             }

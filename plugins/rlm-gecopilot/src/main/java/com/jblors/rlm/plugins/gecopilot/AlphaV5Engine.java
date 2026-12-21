@@ -294,6 +294,43 @@ public final class AlphaV5Engine
         return hi;
     }
 
+    /**
+     * Wide-spread & stale-low robust buy anchor: when the spread is wide (>3.5%) or live
+     * lastLow printed >0.4% below recent 30m/1h low support while the item is not crashing,
+     * anchors effective buy low using a blend of lastLow, 30m avgLow, and 1h avgLow so a
+     * single stale lowball print doesn't trap buyP below the active clearing bid.
+     */
+    public static double effectiveBuyLow(LivePrediction p)
+    {
+        double lo = (double) p.lastLow;
+        double a30Lo = p.avg30Low > 0.0 ? p.avg30Low : lo;
+        double r1hLo = p.ref1hLow > 0.0 ? p.ref1hLow : a30Lo;
+        if (p.predDrift30m < -0.0020 || p.crashProb >= 0.25)
+        {
+            return lo;
+        }
+        double effHi = effectiveSellHigh(p);
+        double spreadPct = (effHi - lo) / Math.max(p.midNow, 1.0);
+        double w30 = p.loAgeMin >= 10.0 ? 0.55 : 0.65;
+        double cleanLo = w30 * a30Lo + (1.0 - w30) * r1hLo;
+
+        if (spreadPct > 0.035 && cleanLo > lo * 1.001)
+        {
+            double wClean = clamp(
+                0.65 + Math.min(0.20, (spreadPct - 0.035) * 3.0) + Math.min(0.10, p.loAgeMin * 0.005),
+                0.65,
+                0.90
+            );
+            double blended = (1.0 - wClean) * lo + wClean * cleanLo;
+            return Math.max(lo, Math.min(effHi - 2.0, blended));
+        }
+        if (lo < a30Lo * 0.996)
+        {
+            return Math.max(lo, Math.min(effHi - 2.0, 0.45 * lo + 0.55 * cleanLo));
+        }
+        return lo;
+    }
+
     public static PricePair priceForAdjustMode(LivePrediction p, int adjustMin, Set<Integer> taxExempt)
     {
         double loPatient = Math.min(p.lo50, p.lo62);
@@ -305,14 +342,7 @@ public final class AlphaV5Engine
         boolean dipRecoveredHi = effHi > (double) p.lastHigh + 0.5;
         double effSpread = Math.max(0.0, effHi - (double) p.lastLow);
 
-        double a30Lo = p.avg30Low > 0.0 ? p.avg30Low : (double) p.lastLow;
-        double r1hLo = p.ref1hLow > 0.0 ? p.ref1hLow : a30Lo;
-        double effLo = (double) p.lastLow;
-        if (p.lastLow < a30Lo * 0.996 && p.predDrift30m >= -0.0020 && p.crashProb < 0.25)
-        {
-            double cleanLo = 0.65 * a30Lo + 0.35 * r1hLo;
-            effLo = Math.max((double) p.lastLow, 0.45 * p.lastLow + 0.55 * cleanLo);
-        }
+        double effLo = effectiveBuyLow(p);
 
         // 1. Compute dip-aware SELL target first so BUY can protect after-tax net margin
         double trendBump;
@@ -349,8 +379,13 @@ public final class AlphaV5Engine
             ? Math.min(sellCeil, Math.max(sellFloor, predHi))
             : Math.min(sellCeil, Math.max(p.lastLow + 2L, predHi));
 
-        // 2. Compute competitive tax-aware BUY price (margin-share + spread floor + dip recovery)
-        long rawM = GeMaths.netMargin(p.lastLow + 1L, sellP, p.itemId, taxExempt);
+        // 2. Compute competitive tax-aware BUY price (anchored on effLo when wide-spread / stale low)
+        long candidateAnchor = Math.max(p.lastLow, Math.round(effLo));
+        long anchorRawM = GeMaths.netMargin(candidateAnchor + 1L, sellP, p.itemId, taxExempt);
+        long anchorLo = anchorRawM > 0L ? candidateAnchor : p.lastLow;
+        long rawM = anchorRawM > 0L ? anchorRawM : GeMaths.netMargin(p.lastLow + 1L, sellP, p.itemId, taxExempt);
+        double anchorSpread = Math.max(0.0, effHi - (double) anchorLo);
+
         double driftLift = Math.max(0.0, Math.min(0.07, p.predDrift30m * 6.5));
         double ageLift = Math.min(0.06, Math.max(0.0, (p.loAgeMin - 2.0) * 0.006));
 
@@ -383,11 +418,11 @@ public final class AlphaV5Engine
             if (rawM > 0L)
             {
                 long stepByMargin = Math.max(1L, Math.round(rawM * marginShare));
-                long stepBySpread = Math.max(1L, Math.round(effSpread * minSpreadFrac));
+                long stepBySpread = Math.max(1L, Math.round(anchorSpread * minSpreadFrac));
                 long step = Math.max(stepByMargin, stepBySpread);
                 step = Math.min(step, Math.max(1L, Math.round(rawM * maxMarginCap)));
-                floorBuy = Math.max(p.lastLow + step, Math.round(effLo));
-                floorBuy = Math.min(floorBuy, p.lastLow + Math.max(1L, Math.round(rawM * (maxMarginCap + 0.04))));
+                floorBuy = anchorLo + step;
+                floorBuy = Math.min(floorBuy, anchorLo + Math.max(1L, Math.round(rawM * (maxMarginCap + 0.04))));
             }
             else
             {
@@ -395,11 +430,11 @@ public final class AlphaV5Engine
             }
 
             long predLo = Math.round(p.midNow * (1.0 + loRel));
-            long maxBuy = Math.max(floorBuy, Math.round(p.lastLow + maxBuyFrac * effSpread));
+            long maxBuy = Math.max(floorBuy, Math.round(anchorLo + maxBuyFrac * anchorSpread));
             buyP = Math.min(Math.max(floorBuy, predLo), maxBuy);
             if (rawM > 0L)
             {
-                buyP = Math.min(buyP, p.lastLow + Math.max(1L, Math.round(rawM * (maxMarginCap + 0.04))));
+                buyP = Math.min(buyP, anchorLo + Math.max(1L, Math.round(rawM * (maxMarginCap + 0.04))));
             }
             else
             {
@@ -409,11 +444,11 @@ public final class AlphaV5Engine
         else
         {
             long predLo = Math.round(p.midNow * (1.0 + loPatient));
-            long maxBuy = Math.max(1L, Math.round(p.lastLow + 0.25 * effSpread));
+            long maxBuy = Math.max(1L, Math.round(anchorLo + 0.25 * anchorSpread));
             buyP = Math.min(Math.max(1L, predLo), maxBuy);
             if (p.predDrift30m >= 0.0035)
             {
-                buyP = Math.max(buyP, Math.round(p.lastLow * 0.9985));
+                buyP = Math.max(buyP, Math.round(anchorLo * 0.9985));
             }
         }
 
@@ -910,6 +945,22 @@ public final class AlphaV5Engine
         String staleReason
     )
     {
+        return allocate(req, wiki, buyLimits, nowSec, playerBlocklist, skippedItems, costBasisByItem, dataStale, staleReason, null);
+    }
+
+    public AllocationResult allocate(
+        PortfolioState req,
+        WikiMarketClient wiki,
+        BuyLimitTracker buyLimits,
+        long nowSec,
+        Set<Integer> playerBlocklist,
+        Set<Integer> skippedItems,
+        Map<Integer, Long> costBasisByItem,
+        boolean dataStale,
+        String staleReason,
+        CrowdFeedbackTracker crowdTracker
+    )
+    {
         Map<Integer, LivePrediction> preds = rescoreAll(wiki, nowSec, false);
         Map<Integer, LatestPrice> latestSnap = wiki != null ? wiki.getLatestPrices() : Collections.emptyMap();
 
@@ -1072,6 +1123,10 @@ public final class AlphaV5Engine
                     long newM = GeMaths.netMargin(targetBuy, modeSell, iid, taxExempt);
                     if ((activelyOutbid || staleBuy) && newM > 0L && pred.crashProb <= maxCrash * 1.25)
                     {
+                        if (crowdTracker != null && activelyOutbid && filled == 0)
+                        {
+                            crowdTracker.recordOutbid(iid, nowSec);
+                        }
                         suggestions.add(makeSuggestion("reprice", slot, iid, itemName, targetBuy, remQty,
                             newM * remQty, 10, pred.condWinProb,
                             String.format(Locale.US, "Outbid — modify buy -> %s gp (30m trend %+.2f%%, %.0f%% crash)",
@@ -1082,6 +1137,10 @@ public final class AlphaV5Engine
                         && curLow > price + Math.max(1L, (long) (price * 0.003))
                         && (newM <= 0L || pred.crashProb > maxCrash * 1.25))
                     {
+                        if (crowdTracker != null && filled == 0)
+                        {
+                            crowdTracker.recordOutbid(iid, nowSec);
+                        }
                         suggestions.add(makeSuggestion("cancel", slot, iid, itemName, price, remQty, 0L, 1, 0.88,
                             "Market ran away (low " + NF.format(curLow) + " gp > bid) — abort to free slot",
                             false, 0L, pred.predDrift30m, pred.crashProb));
@@ -1248,7 +1307,7 @@ public final class AlphaV5Engine
             activeItemIds.add(iid);
         }
 
-        // 3. New Alpha v5 Queue-Priority BUY suggestions (Tier-1 + Tier-2 slot filler)
+        // 3. New Alpha v5 Queue-Priority BUY suggestions (Tier-1 + Tier-2 slot filler + Anti-Crowd ranking)
         int buySlotBudget = Math.max(0, freeSlots.size() - reservedSlots);
         long usableCash = (long) (coins * (1.0 - cashReservePct / 100.0));
         long maxItemCash = (long) (usableCash * maxSlotPct);
@@ -1311,8 +1370,11 @@ public final class AlphaV5Engine
 
                 double crashLoss = GeMaths.geTax(bp, iid, taxExempt) + bp * Math.max(0.012, p.vol1h * 1.8);
                 double evUnit = p.condWinProb * unitM - crashMult * p.crashProb * crashLoss;
+                double crowdMult = crowdTracker != null ? crowdTracker.evMultiplier(iid, nowSec) : 1.0;
+                boolean heavilyCrowded = crowdTracker != null && crowdTracker.isHeavilyCrowded(iid, nowSec);
 
-                if (p.predDrift30m >= minDrift
+                if (!heavilyCrowded
+                    && p.predDrift30m >= minDrift
                     && p.predDrift15m >= -0.0012
                     && p.crashProb <= maxCrash
                     && p.buyFillProb >= 0.30
@@ -1320,7 +1382,7 @@ public final class AlphaV5Engine
                     && p.condRoi >= 0.0
                     && evUnit > 0.0)
                 {
-                    double evGpHr = (p.buyFillProb * evUnit * qty) / estCycleHr;
+                    double evGpHr = ((p.buyFillProb * evUnit * qty) / estCycleHr) * crowdMult;
                     rankedT1.add(new RankedCand(evGpHr, p, bp, sp, unitM, qty, etaMin));
                     continue;
                 }
@@ -1334,7 +1396,7 @@ public final class AlphaV5Engine
                     double evSoft = p.condWinProb * unitM - (crashMult * 0.75) * p.crashProb * crashLoss;
                     if (evSoft > 0.0)
                     {
-                        double evGpHr = (p.buyFillProb * evSoft * qty) / estCycleHr;
+                        double evGpHr = ((p.buyFillProb * evSoft * qty) / estCycleHr) * crowdMult;
                         rankedT2.add(new RankedCand(evGpHr, p, bp, sp, unitM, qty, etaMin));
                     }
                 }
@@ -1359,16 +1421,23 @@ public final class AlphaV5Engine
                 buySlotBudget--;
 
                 LivePrediction p = c.pred;
+                String crowdNote = (crowdTracker != null && crowdTracker.getDecayedCrowdScore(p.itemId, nowSec) >= 1.5)
+                    ? " · contested"
+                    : "";
                 Suggestion s = makeSuggestion("buy", slot, p.itemId, p.itemName, c.buyPrice, qty, expProfit,
                     c.etaMin, p.condWinProb,
-                    String.format(Locale.US, "Alpha v5 · 30m trend %+.2f%% · %.0f%% win · %.0f%% crash",
-                        p.predDrift30m * 100.0, p.condWinProb * 100.0, p.crashProb * 100.0),
+                    String.format(Locale.US, "Alpha v5 · 30m trend %+.2f%% · %.0f%% win · %.0f%% crash%s",
+                        p.predDrift30m * 100.0, p.condWinProb * 100.0, p.crashProb * 100.0, crowdNote),
                     false, c.sellPrice, p.predDrift30m, p.crashProb);
                 s.manipScore = p.crashProb;
                 s.passedFilters.add(String.format(Locale.US, "30m Trend: %+.2f%%", p.predDrift30m * 100.0));
                 s.passedFilters.add(String.format(Locale.US, "15m OFI: %+.2f | 24h OFI: %+.2f", p.ofi15m, p.ofi24h));
                 s.passedFilters.add(String.format(Locale.US, "Post-Buy Win Prob: %.1f%%", p.condWinProb * 100.0));
                 s.passedFilters.add(String.format(Locale.US, "Crash-Shield Risk: %.1f%%", p.crashProb * 100.0));
+                if (crowdTracker != null)
+                {
+                    s.passedFilters.add("Anti-Crowd: " + crowdTracker.statusSummary(p.itemId, nowSec));
+                }
                 s.passedFilters.add("Est. Sell Target: " + NF.format(c.sellPrice) + " gp");
                 suggestions.add(s);
             }

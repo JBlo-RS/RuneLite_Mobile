@@ -1,14 +1,21 @@
 package com.jblors.rlm.plugins.gecopilot;
 
 import com.google.gson.Gson;
+import com.jblors.rlm.plugins.gecopilot.CrowdFeedbackTracker.CrowdRecord;
 import com.jblors.rlm.plugins.gecopilot.FifoProfitTracker.BuyLot;
 import com.jblors.rlm.plugins.gecopilot.GeMaths.BuyEvent;
 import com.jblors.rlm.plugins.gecopilot.MarketModels.CompletedFlip;
 import com.jblors.rlm.plugins.gecopilot.MarketModels.ItemMapping;
 import com.jblors.rlm.plugins.gecopilot.MarketModels.PriceBucket;
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.FileReader;
 import java.io.FileWriter;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
 import java.io.Reader;
 import java.io.Writer;
 import java.nio.charset.StandardCharsets;
@@ -19,6 +26,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.GZIPOutputStream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -38,6 +47,7 @@ public final class LocalStore
         public Set<Integer> blocklist = new HashSet<>();
         public Map<Integer, Long> skips = new HashMap<>(); // itemId -> expiresAtEpochSec
         public Map<String, List<Double>> fillHistory = new HashMap<>(); // "itemId:buy|sell" -> minutes
+        public Map<Integer, CrowdRecord> crowdFeedback = new HashMap<>(); // itemId -> decayed anti-crowd feedback
     }
 
     public static final class MappingCache
@@ -47,6 +57,12 @@ public final class LocalStore
     }
 
     public static final class HourlyCache
+    {
+        public long savedAt;
+        public Map<Integer, List<PriceBucket>> buckets = new HashMap<>();
+    }
+
+    public static final class FiveMinCache
     {
         public long savedAt;
         public Map<Integer, List<PriceBucket>> buckets = new HashMap<>();
@@ -139,6 +155,22 @@ public final class LocalStore
 
     public HourlyCache loadHourlyCache()
     {
+        File gz = new File(rootDir, "hourly_cache.json.gz");
+        if (gz.exists())
+        {
+            try (Reader r = new InputStreamReader(new GZIPInputStream(new BufferedInputStream(new FileInputStream(gz))), StandardCharsets.UTF_8))
+            {
+                HourlyCache loaded = gson.fromJson(r, HourlyCache.class);
+                if (loaded != null)
+                {
+                    return loaded;
+                }
+            }
+            catch (Exception e)
+            {
+                log.debug("Could not read hourly_cache.json.gz: {}", e.getMessage());
+            }
+        }
         File f = new File(rootDir, "hourly_cache.json");
         if (!f.exists())
         {
@@ -159,13 +191,58 @@ public final class LocalStore
         HourlyCache c = new HourlyCache();
         c.savedAt = now;
         c.buckets = buckets;
-        writeAtomic(new File(rootDir, "hourly_cache.json"), c);
+        writeAtomicGzip(new File(rootDir, "hourly_cache.json.gz"), c);
+    }
+
+    public FiveMinCache loadFiveMinCache()
+    {
+        File gz = new File(rootDir, "fivemin_cache.json.gz");
+        if (!gz.exists())
+        {
+            return null;
+        }
+        try (Reader r = new InputStreamReader(new GZIPInputStream(new BufferedInputStream(new FileInputStream(gz))), StandardCharsets.UTF_8))
+        {
+            return gson.fromJson(r, FiveMinCache.class);
+        }
+        catch (Exception e)
+        {
+            log.debug("Could not read fivemin_cache.json.gz: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    public void saveFiveMinCache(Map<Integer, List<PriceBucket>> buckets, long now)
+    {
+        FiveMinCache c = new FiveMinCache();
+        c.savedAt = now;
+        c.buckets = buckets;
+        writeAtomicGzip(new File(rootDir, "fivemin_cache.json.gz"), c);
     }
 
     private void writeAtomic(File target, Object obj)
     {
         File tmp = new File(rootDir, target.getName() + ".tmp");
         try (Writer w = new FileWriter(tmp, StandardCharsets.UTF_8))
+        {
+            gson.toJson(obj, w);
+        }
+        catch (Exception e)
+        {
+            log.warn("Failed saving {}: {}", target.getName(), e.getMessage());
+            return;
+        }
+        if (target.exists())
+        {
+            target.delete();
+        }
+        tmp.renameTo(target);
+    }
+
+    private void writeAtomicGzip(File target, Object obj)
+    {
+        File tmp = new File(rootDir, target.getName() + ".tmp");
+        try (Writer w = new OutputStreamWriter(new GZIPOutputStream(new BufferedOutputStream(new FileOutputStream(tmp))), StandardCharsets.UTF_8))
         {
             gson.toJson(obj, w);
         }
