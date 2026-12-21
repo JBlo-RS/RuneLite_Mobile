@@ -266,6 +266,7 @@ public final class ArbitrageEngine
         Set<Integer> occupiedSlots = new HashSet<>();
         Set<Integer> activeItemIds = new HashSet<>();
         Set<Integer> openBuyingIds = new HashSet<>();
+        Map<Integer, Long> openBuyingRemaining = new HashMap<>();
         List<OpenOffer> activeOffers = new ArrayList<>();
         if (req.offers != null)
         {
@@ -281,6 +282,11 @@ public final class ArbitrageEngine
                     if ("BUYING".equals(st))
                     {
                         openBuyingIds.add(o.itemId);
+                        long rem = Math.max(0L, (long) o.total - o.filled);
+                        if (rem > 0L)
+                        {
+                            openBuyingRemaining.merge(o.itemId, rem, Long::sum);
+                        }
                     }
                 }
             }
@@ -294,6 +300,17 @@ public final class ArbitrageEngine
 
         List<Suggestion> suggestions = new ArrayList<>();
         Map<Integer, LatestPrice> latestMap = wiki != null ? wiki.getLatestPrices() : Collections.emptyMap();
+        Map<Integer, ItemMapping> mappings = wiki != null ? wiki.getMappings() : Collections.emptyMap();
+
+        // Build case-insensitive name index and resolved set metadata for smart held-item selling
+        Map<String, ItemMapping> byLowerName = new HashMap<>(mappings.size() * 2 + 4);
+        for (ItemMapping m : mappings.values())
+        {
+            if (m != null && m.name != null && m.id > 0)
+            {
+                byLowerName.put(m.name.trim().toLowerCase(Locale.ROOT), m);
+            }
+        }
 
         // 1. Manage open GE offers (patient arbitrage timers)
         for (OpenOffer o : activeOffers)
@@ -393,7 +410,7 @@ public final class ArbitrageEngine
             }
         }
 
-        // 2. Sell held inventory items (unless currently mid-buy or waiting to pack)
+        // 2. Gather held inventory (+ opt-in bank) items
         Map<Integer, Long> held = new LinkedHashMap<>();
         if (req.inventory != null)
         {
@@ -415,36 +432,150 @@ public final class ArbitrageEngine
                 }
             }
         }
-        if (sellOnly)
+
+        // Identify components being assembled into an in-progress GE Set Pack (so we don't sell them prematurely)
+        // and map boxed Set IDs -> component cost estimates so boxed sets get accurate sell targets & profits!
+        Set<Integer> packComponentsInProgress = new HashSet<>();
+        Map<Integer, List<ItemMapping>> resolvedSetComponents = new HashMap<>();
+        for (SetRecipe recipe : ITEM_SET_RECIPES)
         {
-            for (Map.Entry<Integer, Long> e : held.entrySet())
+            ItemMapping setMap = byLowerName.get(recipe.setName.toLowerCase(Locale.ROOT));
+            if (setMap == null) continue;
+            List<ItemMapping> comps = new ArrayList<>(recipe.componentNames.size());
+            boolean ok = true;
+            for (String cname : recipe.componentNames)
             {
-                if (freeSlots.isEmpty()) break;
-                int iid = e.getKey();
-                long qty = e.getValue();
-                if (blocked.contains(iid) || skipped.contains(iid)) continue;
-                LatestPrice lp = latestMap.get(iid);
-                if (lp == null || lp.high == null || lp.high <= 0L) continue;
-                long sellP = Math.max(1L, lp.high - 1L);
-                Long costObj = costs.get(iid);
-                long refCost = (costObj != null && costObj > 0L) ? costObj : (lp.low != null ? lp.low : sellP);
-                int slot = freeSlots.remove(0);
-                Suggestion s = new Suggestion();
-                s.type = "sell";
-                s.slot = slot;
-                s.itemId = iid;
-                s.itemName = wiki != null ? wiki.getItemName(iid) : ("Item #" + iid);
-                s.price = sellP;
-                s.qty = qty;
-                s.expectedProfit = GeMaths.netMargin(refCost, sellP, iid, taxExempt) * qty;
-                s.etaMin = 10;
-                s.confidence = 0.85;
-                s.reason = "Sell-only: liquidate held item";
-                s.sellTarget = sellP;
-                s.tier = "Arb";
-                suggestions.add(s);
-                activeItemIds.add(iid);
+                ItemMapping cm = byLowerName.get(cname.toLowerCase(Locale.ROOT));
+                if (cm == null)
+                {
+                    ok = false;
+                    break;
+                }
+                comps.add(cm);
             }
+            if (!ok || comps.isEmpty()) continue;
+            resolvedSetComponents.put(setMap.id, comps);
+
+            int buyingOtherPieces = 0;
+            int heldPieces = 0;
+            for (ItemMapping cm : comps)
+            {
+                if (openBuyingIds.contains(cm.id)) buyingOtherPieces++;
+                if (held.getOrDefault(cm.id, 0L) > 0L) heldPieces++;
+            }
+            // If the player is actively buying pieces of this set or already holds >= 2 pieces to pack,
+            // keep the held pieces out of auto-sell so they can finish boxing the set.
+            if (buyingOtherPieces > 0 || heldPieces >= 2)
+            {
+                for (ItemMapping cm : comps)
+                {
+                    packComponentsInProgress.add(cm.id);
+                }
+            }
+        }
+
+        // Sell finished held items (boxed sets like Virtus armour set, decanted (4) potions, unpacked pieces, etc.)
+        List<Map.Entry<Integer, Long>> heldSorted = new ArrayList<>(held.entrySet());
+        heldSorted.sort((a, b) -> {
+            // Prioritize boxed GE item sets first, then highest total value
+            boolean aSet = resolvedSetComponents.containsKey(a.getKey());
+            boolean bSet = resolvedSetComponents.containsKey(b.getKey());
+            if (aSet != bSet) return aSet ? -1 : 1;
+            LatestPrice la = latestMap.get(a.getKey());
+            LatestPrice lb = latestMap.get(b.getKey());
+            long va = (la != null && la.high != null) ? la.high * a.getValue() : 0L;
+            long vb = (lb != null && lb.high != null) ? lb.high * b.getValue() : 0L;
+            return Long.compare(vb, va);
+        });
+
+        for (Map.Entry<Integer, Long> e : heldSorted)
+        {
+            if (freeSlots.isEmpty()) break;
+            int iid = e.getKey();
+            long qty = e.getValue();
+            if (blocked.contains(iid) || skipped.contains(iid)) continue;
+            if (!sellOnly && openBuyingIds.contains(iid)) continue;
+            if (!sellOnly && packComponentsInProgress.contains(iid)) continue;
+
+            LatestPrice lp = latestMap.get(iid);
+            if (lp == null || lp.high == null || lp.high <= 0L) continue;
+            ItemMapping m = mappings.get(iid);
+            if (!effectiveMembers && m != null && m.members) continue;
+
+            // Skip raw (1)/(2)/(3) dose potions in normal Arb mode if Bob Barter decanting to (4) is profitable
+            if (!sellOnly && m != null && m.name != null && isProfitableRawPotionToDecant(wiki, m, byLowerName, nowSec))
+            {
+                continue;
+            }
+
+            LegQuote sellQuote = (wiki != null && m != null) ? buildLegQuote(wiki, m, nowSec, 240.0) : null;
+            long marketSell = sellQuote != null ? sellQuote.sellPrice : Math.max(1L, lp.high - 1L);
+
+            Long costObj = costs.get(iid);
+            long refCost;
+            boolean isBoxedSet = resolvedSetComponents.containsKey(iid);
+            if (costObj != null && costObj > 0L)
+            {
+                refCost = costObj;
+            }
+            else if (isBoxedSet)
+            {
+                refCost = estimateBoxedSetCostBasis(resolvedSetComponents.get(iid), costs, latestMap, lp.low != null ? lp.low : marketSell);
+            }
+            else
+            {
+                refCost = (lp.low != null && lp.low > 0L) ? lp.low : marketSell;
+            }
+
+            long sellP;
+            if (sellOnly)
+            {
+                sellP = Math.max(1L, lp.high - 1L);
+            }
+            else if (costObj != null && costObj > 0L)
+            {
+                long beSell = AlphaV5Engine.breakEvenSell(costObj, iid, taxExempt);
+                sellP = Math.max(beSell, marketSell);
+            }
+            else
+            {
+                sellP = marketSell;
+            }
+
+            long unitTax = GeMaths.geTax(sellP, iid, taxExempt);
+            long expP = GeMaths.netMargin(refCost, sellP, iid, taxExempt) * qty;
+            int slot = freeSlots.remove(0);
+            String itemName = (m != null && m.name != null) ? m.name : ("Item #" + iid);
+
+            Suggestion s = new Suggestion();
+            s.type = "sell";
+            s.slot = slot;
+            s.itemId = iid;
+            s.itemName = itemName;
+            s.price = sellP;
+            s.qty = qty;
+            s.expectedProfit = expP;
+            s.etaMin = isBoxedSet ? 25 : 15;
+            s.confidence = 0.85;
+            if (sellOnly)
+            {
+                s.reason = "Sell-only: liquidate held item";
+            }
+            else if (isBoxedSet)
+            {
+                s.reason = "Boxed GE Set ready · sell @ " + NF.format(sellP) + " gp (2% tax " + NF.format(unitTax * qty) + ")";
+            }
+            else
+            {
+                s.reason = "Sell held item · live Arb ask " + NF.format(sellP) + " gp";
+            }
+            s.sellTarget = sellP;
+            s.tier = isBoxedSet ? "Pack" : "Arb";
+            s.passedFilters.add("Suggested Sell: " + NF.format(sellP) + " gp x " + NF.format(qty));
+            s.passedFilters.add("Est. 2% GE Tax: " + NF.format(unitTax * qty) + " gp");
+            s.passedFilters.add("Est. Cost Basis: " + NF.format(refCost) + " gp/ea");
+            suggestions.add(s);
+            activeItemIds.add(iid);
         }
 
         // 3. Scan live Cross-Item Arbitrage opportunities
@@ -454,7 +585,7 @@ public final class ArbitrageEngine
         {
             List<ArbOpportunity> opps = scanOpportunities(
                 wiki, buyLimits, nowSec, effectiveMembers, rp, usableCash, minProfitGp,
-                blocked, skipped, activeItemIds, held, crowdTracker
+                blocked, skipped, activeItemIds, held, openBuyingRemaining, crowdTracker
             );
 
             long remCash = usableCash;
@@ -463,14 +594,14 @@ public final class ArbitrageEngine
             {
                 if (buySlotBudget <= 0 || remCash < opp.primaryBuyPrice) break;
                 if (suggestedBuyIds.contains(opp.primaryBuyItemId)) continue;
-                if (opp.totalCapitalRequired > remCash && opp.primaryBuyPrice * opp.primaryBuyQty > remCash)
+                if (opp.primaryBuyPrice * opp.primaryBuyQty > remCash)
                 {
                     continue;
                 }
 
                 int slot = freeSlots.remove(0);
                 buySlotBudget--;
-                remCash = Math.max(0L, remCash - opp.totalCapitalRequired);
+                remCash = Math.max(0L, remCash - opp.primaryBuyPrice * opp.primaryBuyQty);
                 suggestedBuyIds.add(opp.primaryBuyItemId);
 
                 Suggestion s = new Suggestion();
@@ -514,6 +645,28 @@ public final class ArbitrageEngine
         Set<Integer> skipped,
         Set<Integer> activeItemIds,
         Map<Integer, Long> heldItems,
+        CrowdFeedbackTracker crowdTracker
+    )
+    {
+        return scanOpportunities(
+            wiki, buyLimits, nowSec, effectiveMembers, rp, usableCash, minProfitGp,
+            blocked, skipped, activeItemIds, heldItems, Collections.emptyMap(), crowdTracker
+        );
+    }
+
+    public List<ArbOpportunity> scanOpportunities(
+        WikiMarketClient wiki,
+        BuyLimitTracker buyLimits,
+        long nowSec,
+        boolean effectiveMembers,
+        RiskProfile rp,
+        long usableCash,
+        long minProfitGp,
+        Set<Integer> blocked,
+        Set<Integer> skipped,
+        Set<Integer> activeItemIds,
+        Map<Integer, Long> heldItems,
+        Map<Integer, Long> openBuyingRemaining,
         CrowdFeedbackTracker crowdTracker
     )
     {
@@ -567,7 +720,7 @@ public final class ArbitrageEngine
         // B. GE Armour & Item Sets (Pack & Unpack, Members & F2P)
         scanItemSets(
             wiki, byLowerName, nowSec, effectiveMembers, maxItemCash, effMinProfit, minRoi,
-            buyLimUsed, blocked, skipped, activeItemIds, heldItems, crowdTracker, out
+            buyLimUsed, blocked, skipped, activeItemIds, heldItems, openBuyingRemaining, crowdTracker, out
         );
 
         out.sort((a, b) -> Double.compare(b.scoreGpHr, a.scoreGpHr));
@@ -712,6 +865,7 @@ public final class ArbitrageEngine
         Set<Integer> skipped,
         Set<Integer> activeItemIds,
         Map<Integer, Long> heldItems,
+        Map<Integer, Long> openBuyingRemaining,
         CrowdFeedbackTracker crowdTracker,
         List<ArbOpportunity> out
     )
@@ -766,7 +920,7 @@ public final class ArbitrageEngine
             // Direction 2: PACK (Buy individual pieces -> Box at GE clerk -> Sell boxed Set)
             evaluateSetPack(
                 setMap, setQ, compQs, nowSec, maxItemCash, effMinProfit, minRoi,
-                buyLimUsed, skipped, activeItemIds, heldItems, crowdTracker, out
+                buyLimUsed, skipped, activeItemIds, heldItems, openBuyingRemaining, crowdTracker, out
             );
         }
     }
@@ -813,6 +967,10 @@ public final class ArbitrageEngine
         long maxByCash = maxItemCash / unitCost;
         long maxByLiq = Math.max(1L, Math.min(setBuyFlow, minCompSellFlow) / 2L);
         long qty = Math.min(Math.min(remLim, maxByCash), maxByLiq);
+        if (unitCost >= 20_000_000L)
+        {
+            qty = Math.min(qty, 2L);
+        }
         if (qty <= 0L) return;
 
         long totalCost = unitCost * qty;
@@ -872,6 +1030,7 @@ public final class ArbitrageEngine
         Set<Integer> skipped,
         Set<Integer> activeItemIds,
         Map<Integer, Long> heldItems,
+        Map<Integer, Long> openBuyingRemaining,
         CrowdFeedbackTracker crowdTracker,
         List<ArbOpportunity> out
     )
@@ -883,7 +1042,10 @@ public final class ArbitrageEngine
         long minCompBuyFlow = Long.MAX_VALUE;
         long maxByLim = Long.MAX_VALUE;
         double maxAge = setQ.ageMin;
-        LegQuote firstMissing = null;
+
+        // Track exact in-progress piece counts: held in inventory + remaining units in open BUYING offers
+        Map<Integer, Long> haveOrIncomingById = new HashMap<>(compQs.size() * 2);
+        long inProgressTargetSets = 0L;
         int ownedCount = 0;
 
         for (LegQuote cq : compQs)
@@ -897,15 +1059,43 @@ public final class ArbitrageEngine
             long rem = Math.max(0L, cLim - buyLimUsed.getOrDefault(cq.mapping.id, 0L));
             if (rem < maxByLim) maxByLim = rem;
 
-            boolean alreadyHaveOrBuying = (heldItems != null && heldItems.getOrDefault(cq.mapping.id, 0L) > 0L)
-                || activeItemIds.contains(cq.mapping.id);
-            if (alreadyHaveOrBuying)
+            long heldQty = heldItems != null ? heldItems.getOrDefault(cq.mapping.id, 0L) : 0L;
+            long buyingRem = openBuyingRemaining != null ? openBuyingRemaining.getOrDefault(cq.mapping.id, 0L) : 0L;
+            long haveOrIncoming = heldQty + buyingRem;
+            haveOrIncomingById.put(cq.mapping.id, haveOrIncoming);
+            if (haveOrIncoming > inProgressTargetSets)
+            {
+                inProgressTargetSets = haveOrIncoming;
+            }
+            if (haveOrIncoming > 0L || activeItemIds.contains(cq.mapping.id))
             {
                 ownedCount++;
             }
-            else if (firstMissing == null && !skipped.contains(cq.mapping.id))
+        }
+
+        // Pick the first component still short of the target set count (never duplicate an active open offer)
+        LegQuote firstMissing = null;
+        long neededForMissing = 0L;
+        for (LegQuote cq : compQs)
+        {
+            if (activeItemIds.contains(cq.mapping.id) || skipped.contains(cq.mapping.id))
+            {
+                continue;
+            }
+            long have = haveOrIncomingById.getOrDefault(cq.mapping.id, 0L);
+            if (inProgressTargetSets > 0L)
+            {
+                if (have < inProgressTargetSets)
+                {
+                    firstMissing = cq;
+                    neededForMissing = inProgressTargetSets - have;
+                    break;
+                }
+            }
+            else if (have == 0L)
             {
                 firstMissing = cq;
+                break;
             }
         }
 
@@ -917,17 +1107,35 @@ public final class ArbitrageEngine
         if (unitProfit <= 0L) return;
 
         double roi = (double) unitProfit / (double) totalCompCost;
-        if (roi < minRoi || roi > 0.20) return;
+        boolean finishingInProgress = inProgressTargetSets > 0L && neededForMissing > 0L;
+        if (!finishingInProgress && (roi < minRoi || roi > 0.20)) return;
+        if (finishingInProgress && roi > 0.25) return;
 
-        long maxByCash = maxItemCash / totalCompCost;
-        long maxByLiq = Math.max(1L, Math.min(setSellFlow, minCompBuyFlow) / 2L);
-        long qty = Math.min(Math.min(maxByLim, maxByCash), maxByLiq);
+        long qty;
+        if (finishingInProgress)
+        {
+            int missingLim = (firstMissing.mapping.buyLimit != null && firstMissing.mapping.buyLimit > 0)
+                ? firstMissing.mapping.buyLimit : 8;
+            long missingRemLim = Math.max(0L, missingLim - buyLimUsed.getOrDefault(firstMissing.mapping.id, 0L));
+            long maxByMissingCash = maxItemCash / Math.max(1L, firstMissing.buyPrice);
+            qty = Math.min(neededForMissing, Math.min(missingRemLim, maxByMissingCash));
+        }
+        else
+        {
+            long maxByCash = maxItemCash / totalCompCost;
+            long maxByLiq = Math.max(1L, Math.min(setSellFlow, minCompBuyFlow) / 2L);
+            qty = Math.min(Math.min(maxByLim, maxByCash), maxByLiq);
+            if (totalCompCost >= 20_000_000L)
+            {
+                qty = Math.min(qty, 2L);
+            }
+        }
         if (qty <= 0L) return;
 
         long totalCost = totalCompCost * qty;
         long totalProfit = unitProfit * qty;
         long totalTax = setTax * qty;
-        if (totalProfit < effMinProfit) return;
+        if (!finishingInProgress && totalProfit < effMinProfit) return;
 
         double buyHr = Math.max(0.25, qty / Math.max(0.5, minCompBuyFlow * 0.50));
         double sellHr = Math.max(0.25, qty / Math.max(0.5, setSellFlow * 0.45));
@@ -936,24 +1144,25 @@ public final class ArbitrageEngine
 
         double crowdMult = crowdTracker != null ? crowdTracker.evMultiplier(firstMissing.mapping.id, nowSec) : 1.0;
         double conf = Math.max(0.62, 0.88 - 0.0018 * maxAge);
-        // Prioritize finishing a set the player has already started buying
-        double finishBoost = ownedCount > 0 ? 1.50 : 1.0;
+        // Strongly prioritize finishing a set the player has already started buying
+        double finishBoost = finishingInProgress ? 2.50 : 1.0;
         double scoreGpHr = (totalProfit / cycleHr) * conf * crowdMult * finishBoost;
 
         String reason = String.format(
             Locale.US,
             "GE Set PACK (%d/%d) -> box %s (+%s/set, +%.1f%% net)",
-            ownedCount + 1, compQs.size(), setMap.name, GeCopilotPanel.formatCompactGp(unitProfit), roi * 100.0
+            Math.min(compQs.size(), ownedCount + 1), compQs.size(), setMap.name,
+            GeCopilotPanel.formatCompactGp(unitProfit), roi * 100.0
         );
 
         List<String> steps = new ArrayList<>();
-        steps.add("Mode: GE Item Set Pack -> " + setMap.name);
+        steps.add("Mode: GE Item Set Pack -> " + setMap.name + (finishingInProgress ? " (finishing " + qty + " in-progress set)" : ""));
         steps.add("1. Buy all " + compQs.size() + " pieces (x" + qty + " each, total " + NF.format(totalCost) + " gp):");
         for (LegQuote cq : compQs)
         {
-            boolean have = (heldItems != null && heldItems.getOrDefault(cq.mapping.id, 0L) >= qty)
-                || activeItemIds.contains(cq.mapping.id);
-            steps.add((have ? "   [OK] " : "   [BUY] ") + cq.mapping.name + " @ " + NF.format(cq.buyPrice) + " gp");
+            long have = haveOrIncomingById.getOrDefault(cq.mapping.id, 0L);
+            boolean ok = have >= qty || activeItemIds.contains(cq.mapping.id);
+            steps.add((ok ? "   [OK x" + have + "] " : "   [BUY x" + qty + "] ") + cq.mapping.name + " @ " + NF.format(cq.buyPrice) + " gp");
         }
         steps.add("2. Box into " + setMap.name + " at GE Clerk (Sets)");
         steps.add("3. Sell " + qty + " x " + setMap.name + " @ " + NF.format(setQ.sellPrice) + " gp (2% tax " + NF.format(totalTax) + " gp)");
@@ -963,10 +1172,89 @@ public final class ArbitrageEngine
         out.add(new ArbOpportunity(
             ArbKind.SET_PACK,
             "Pack " + setMap.name,
-            firstMissing.mapping.id, firstMissing.mapping.name, firstMissing.buyPrice, qty, totalCost,
+            firstMissing.mapping.id, firstMissing.mapping.name, firstMissing.buyPrice, qty,
+            firstMissing.buyPrice * qty,
             totalProfit, totalTax, roi, scoreGpHr, etaMin, conf,
             setQ.sellPrice, reason, steps
         ));
+    }
+
+    private long estimateBoxedSetCostBasis(
+        List<ItemMapping> comps,
+        Map<Integer, Long> knownCosts,
+        Map<Integer, LatestPrice> latestMap,
+        long fallback
+    )
+    {
+        if (comps == null || comps.isEmpty())
+        {
+            return fallback;
+        }
+        long sum = 0L;
+        for (ItemMapping cm : comps)
+        {
+            Long c = knownCosts.get(cm.id);
+            if (c != null && c > 0L)
+            {
+                sum += c;
+                continue;
+            }
+            LatestPrice lp = latestMap.get(cm.id);
+            if (lp != null && lp.low != null && lp.low > 0L)
+            {
+                sum += lp.low;
+            }
+            else if (lp != null && lp.high != null && lp.high > 0L)
+            {
+                sum += lp.high;
+            }
+            else
+            {
+                return fallback;
+            }
+        }
+        return sum > 0L ? sum : fallback;
+    }
+
+    private boolean isProfitableRawPotionToDecant(
+        WikiMarketClient wiki,
+        ItemMapping heldItem,
+        Map<String, ItemMapping> byLowerName,
+        long nowSec
+    )
+    {
+        if (wiki == null || heldItem == null || heldItem.name == null)
+        {
+            return false;
+        }
+        Matcher matcher = POTION_DOSE_PATTERN.matcher(heldItem.name.trim());
+        if (!matcher.matches())
+        {
+            return false;
+        }
+        String base = matcher.group(1).trim();
+        int dose = Integer.parseInt(matcher.group(2));
+        if (dose >= 4 || !isDecantablePotionBaseName(base))
+        {
+            return false;
+        }
+        ItemMapping fourDose = byLowerName.get((base + "(4)").toLowerCase(Locale.ROOT));
+        if (fourDose == null)
+        {
+            return false;
+        }
+        LegQuote inQ = buildLegQuote(wiki, heldItem, nowSec, 120.0);
+        LegQuote outQ = buildLegQuote(wiki, fourDose, nowSec, 120.0);
+        if (inQ == null || outQ == null)
+        {
+            return false;
+        }
+        int g = gcd(dose, 4);
+        long inPerBatch = 4L / g;
+        long outPerBatch = dose / g;
+        long sellRawRev = inPerBatch * (inQ.sellPrice - GeMaths.geTax(inQ.sellPrice, heldItem.id, taxExempt));
+        long decantRev = outPerBatch * (outQ.sellPrice - GeMaths.geTax(outQ.sellPrice, fourDose.id, taxExempt));
+        return decantRev > sellRawRev;
     }
 
     private LegQuote buildLegQuote(WikiMarketClient wiki, ItemMapping mapping, long nowSec, double maxAgeMin)

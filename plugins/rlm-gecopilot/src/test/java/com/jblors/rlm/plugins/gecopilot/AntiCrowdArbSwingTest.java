@@ -304,6 +304,56 @@ public class AntiCrowdArbSwingTest
     }
 
     @Test
+    public void testArbitrageSellsBoxedSetAndMatchesInProgressPackQuantity()
+    {
+        WikiMarketClient wiki = new WikiMarketClient(new OkHttpClient(), new Gson());
+
+        // Virtus armour set PACK profitable: pieces = 4M + 28M + 18.2M = 50.2M; Set sells @ 52.5M (tax 1.05M -> net 51.45M -> +1.25M/set)
+        seedArbItem(wiki, 31148, "Virtus armour set", true, 8, 51_800_000L, 52_500_000L, 20L, 20L);
+        seedArbItem(wiki, 26241, "Virtus mask", true, 8, 3_950_000L, 4_050_000L, 30L, 30L);
+        seedArbItem(wiki, 26243, "Virtus robe top", true, 8, 27_900_000L, 28_100_000L, 30L, 30L);
+        seedArbItem(wiki, 26245, "Virtus robe bottom", true, 8, 18_150_000L, 18_250_000L, 30L, 30L);
+
+        ArbitrageEngine arb = new ArbitrageEngine(GeMaths.getTaxExemptIds());
+
+        // Scenario from live play:
+        // - Holds 1 boxed Virtus armour set in inventory (sellOnly = false)
+        // - Open BUY offers: 1/2 Virtus mask (1 remaining), 1/2 Virtus robe top (1 remaining)
+        // - 2 free slots so we see BOTH the boxed set SELL and the missing bottom BUY
+        PortfolioState ps = new PortfolioState();
+        ps.members = true;
+        ps.coins = 600_000_000L;
+        ps.sellOnly = false;
+        ps.riskProfile = RiskProfile.AGGRESSIVE;
+        ps.inventory.put(31148, 1); // boxed Virtus armour set
+        ps.offers.add(new OpenOffer(4, 26241, "BUYING", 4_000_000L, 2, 1, 4_000_000L, NOW - 120L));
+        ps.offers.add(new OpenOffer(5, 26243, "BUYING", 28_000_000L, 2, 1, 28_000_000L, NOW - 120L));
+
+        AllocationResult res = arb.allocate(
+            ps, wiki, new BuyLimitTracker(), NOW,
+            Collections.emptySet(), Collections.emptySet(), Collections.emptyMap(),
+            false, null, null
+        );
+
+        // 1. First suggestion MUST be selling the boxed Virtus armour set in inventory!
+        Assert.assertFalse("Expected suggestions", res.suggestions.isEmpty());
+        Suggestion first = res.suggestions.get(0);
+        Assert.assertEquals("sell", first.type);
+        Assert.assertEquals(31148, first.itemId);
+        Assert.assertEquals(1L, first.qty);
+        Assert.assertTrue("Expected competitive Virtus set sell price >= 52M, got " + first.price, first.price >= 52_000_000L);
+        Assert.assertTrue("Expected positive estimated profit for boxed set, got " + first.expectedProfit, first.expectedProfit > 0L);
+
+        // 2. Buy suggestion for missing Virtus robe bottom MUST match the 1 remaining mask/top (qty = 1, NOT 5!)
+        Suggestion buyBottom = res.suggestions.stream()
+            .filter(s -> "buy".equals(s.type) && s.itemId == 26245)
+            .findFirst()
+            .orElse(null);
+        Assert.assertNotNull("Expected buy suggestion for missing Virtus robe bottom", buyBottom);
+        Assert.assertEquals("Missing piece qty must match 1 incoming mask/top", 1L, buyBottom.qty);
+    }
+
+    @Test
     public void testSwingEngineFindsHealthyDipAndRejectsDowntrendAndPeak()
     {
         WikiMarketClient wiki = new WikiMarketClient(new OkHttpClient(), new Gson());
