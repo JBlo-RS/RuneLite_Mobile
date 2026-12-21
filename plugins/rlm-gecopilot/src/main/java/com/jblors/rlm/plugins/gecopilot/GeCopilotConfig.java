@@ -31,11 +31,35 @@ public interface GeCopilotConfig extends Config
     String displaySection = "display";
 
     @ConfigItem(
+        keyName = "tradingMode",
+        name = "Trading Strategy",
+        description = "Flip (Alpha v5 active), Swing (4h-24h overnight dips & daily cycles), or Arb (GE Item Sets & Bob Barter Potion Decanting).",
+        section = strategySection,
+        position = 0
+    )
+    default TradingMode tradingMode()
+    {
+        return TradingMode.FLIP;
+    }
+
+    @ConfigItem(
+        keyName = "enableAntiCrowd",
+        name = "Anti-Crowd Feedback",
+        description = "Automatically deprioritize items where your buy offers repeatedly get outbid or cancelled unfilled, and boost items that fill cleanly.",
+        section = strategySection,
+        position = 1
+    )
+    default boolean enableAntiCrowd()
+    {
+        return true;
+    }
+
+    @ConfigItem(
         keyName = "riskProfile",
         name = "Risk Level",
         description = "Low / Safe (25%/item), Med / Balanced (35%/item), High / Aggressive (50%/item + dump alerts).",
         section = strategySection,
-        position = 0
+        position = 2
     )
     default MarketModels.RiskProfile riskProfile()
     {
@@ -47,7 +71,7 @@ public interface GeCopilotConfig extends Config
         name = "Adjust Offer Frequency",
         description = "How often you adjust offers (5m active, 30m standard, 2h/8h/24h passive holds).",
         section = strategySection,
-        position = 1
+        position = 3
     )
     default AdjustMode adjustMode()
     {

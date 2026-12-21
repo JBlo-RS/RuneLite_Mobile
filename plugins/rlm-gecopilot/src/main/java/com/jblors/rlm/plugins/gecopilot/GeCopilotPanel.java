@@ -61,6 +61,7 @@ public final class GeCopilotPanel extends PluginPanel
         void onRefresh();
         void onSkip(int itemId);
         void onBlock(int itemId);
+        void onTradingModeSelected(TradingMode mode);
         void onRiskSelected(RiskProfile risk);
         void onAdjustSelected(AdjustMode mode);
         void onSellOnlyToggled(boolean enabled);
@@ -119,6 +120,7 @@ public final class GeCopilotPanel extends PluginPanel
     private static final Color BORDER_SUBTLE = new Color(56, 56, 56);
     private static final Color PILL_OFF = new Color(48, 48, 52);
     private static final Color AMBER_ACTIVE = new Color(217, 138, 24);
+    private static final Color BLUE_ACTIVE = new Color(42, 130, 195);
     private static final Color GREEN_ACTIVE = new Color(46, 145, 84);
     private static final Color RED_ACTIVE = new Color(205, 58, 52);
     private static final Color GOLD = new Color(245, 197, 66);
@@ -153,7 +155,8 @@ public final class GeCopilotPanel extends PluginPanel
     private final JTextArea whyArea = new JTextArea();
     private final JScrollPane whyScroll = new JScrollPane(whyArea);
 
-    // Inline modes (Flipping Copilot layout)
+    // Inline modes (Strategy + Flipping Copilot layout)
+    private final Map<TradingMode, JButton> tradingModeButtons = new EnumMap<>(TradingMode.class);
     private final Map<AdjustMode, JButton> adjustButtons = new EnumMap<>(AdjustMode.class);
     private final Map<RiskProfile, JButton> riskButtons = new EnumMap<>(RiskProfile.class);
     private final JButton sellOnlyBtn = makeFlatButton("Sell-only: OFF", PILL_OFF, TEXT_MUTED);
@@ -177,6 +180,7 @@ public final class GeCopilotPanel extends PluginPanel
     private List<RejectedItem> rejections = new ArrayList<>();
     private int currentIndex = 0;
     private volatile Suggestion activeSuggestionSnapshot = null;
+    private TradingMode activeTradingMode = TradingMode.FLIP;
     private boolean sellOnlyActive = false;
     private boolean pausedActive = false;
     private boolean whyExpanded = false;
@@ -439,6 +443,29 @@ public final class GeCopilotPanel extends PluginPanel
         JPanel sec = fullWidthRow(null);
         sec.setLayout(new BoxLayout(sec, BoxLayout.Y_AXIS));
 
+        // 0. Strategy mode row: Flip / Swing / Arb
+        JPanel stratRow = fullWidthRow(new BorderLayout(6, 0));
+        stratRow.setMaximumSize(new Dimension(Integer.MAX_VALUE, 24));
+        JLabel stratLbl = new JLabel("Strategy:");
+        stratLbl.setFont(FontManager.getRunescapeSmallFont());
+        stratLbl.setForeground(TEXT_MUTED);
+        stratRow.add(stratLbl, BorderLayout.WEST);
+
+        JPanel stratPills = new JPanel(new GridLayout(1, 3, 3, 0));
+        stratPills.setOpaque(false);
+        for (TradingMode tm : TradingMode.values())
+        {
+            JButton b = makeFlatButton(tm.shortLabel, PILL_OFF, TEXT_MUTED);
+            b.addActionListener(e -> {
+                if (!updatingControls) callbacks.onTradingModeSelected(tm);
+            });
+            tradingModeButtons.put(tm, b);
+            stratPills.add(b);
+        }
+        stratRow.add(stratPills, BorderLayout.CENTER);
+        sec.add(stratRow);
+        sec.add(Box.createVerticalStrut(6));
+
         // 1. Adjust frequency row
         JLabel freqLbl = new JLabel("How often do you adjust offers?");
         freqLbl.setFont(FontManager.getRunescapeSmallFont());
@@ -694,6 +721,7 @@ public final class GeCopilotPanel extends PluginPanel
     }
 
     public void syncModeControls(
+        TradingMode tradingMode,
         RiskProfile risk,
         AdjustMode adjustMode,
         boolean sellOnly,
@@ -706,6 +734,16 @@ public final class GeCopilotPanel extends PluginPanel
             updatingControls = true;
             try
             {
+                TradingMode effMode = tradingMode != null ? tradingMode : TradingMode.FLIP;
+                activeTradingMode = effMode;
+                for (Map.Entry<TradingMode, JButton> e : tradingModeButtons.entrySet())
+                {
+                    boolean active = e.getKey() == effMode;
+                    Color bg = e.getKey() == TradingMode.SWING ? BLUE_ACTIVE
+                        : (e.getKey() == TradingMode.ARBITRAGE ? GREEN_ACTIVE : AMBER_ACTIVE);
+                    e.getValue().setBackground(active ? bg : PILL_OFF);
+                    e.getValue().setForeground(active ? Color.WHITE : TEXT_MUTED);
+                }
                 for (Map.Entry<AdjustMode, JButton> e : adjustButtons.entrySet())
                 {
                     boolean active = e.getKey() == adjustMode;
@@ -878,12 +916,22 @@ public final class GeCopilotPanel extends PluginPanel
             if (coinsHint == 0L && !sellOnlyActive)
             {
                 actionTitleLabel.setText("No coins in inventory");
-                priceLineLabel.setText("Withdraw GP to get buy flips");
+                priceLineLabel.setText("Withdraw GP to get suggestions");
             }
             else if (sellOnlyActive)
             {
                 actionTitleLabel.setText("Sell-only active");
                 priceLineLabel.setText("No items to sell right now");
+            }
+            else if (activeTradingMode == TradingMode.ARBITRAGE)
+            {
+                actionTitleLabel.setText("No arb gaps right now");
+                priceLineLabel.setText("Lower Min profit or try Swing/Flip");
+            }
+            else if (activeTradingMode == TradingMode.SWING)
+            {
+                actionTitleLabel.setText("No swing dips right now");
+                priceLineLabel.setText("Wait for 24h/7d history or adjust Risk");
             }
             else
             {
@@ -918,7 +966,10 @@ public final class GeCopilotPanel extends PluginPanel
         priceLineLabel.setText("for " + NF.format(cur.price) + " gp  (Slot " + (cur.slot + 1) + ")");
 
         String profPrefix = cur.expectedProfit >= 0 ? "+" : "";
-        profitLineLabel.setText(profPrefix + formatCompactGp(cur.expectedProfit) + " profit in ~" + cur.etaMin + "m");
+        String etaText = cur.etaMin >= 120
+            ? String.format(Locale.US, "~%.1fh", cur.etaMin / 60.0)
+            : ("~" + cur.etaMin + "m");
+        profitLineLabel.setText(profPrefix + formatCompactGp(cur.expectedProfit) + " profit in " + etaText);
         profitLineLabel.setForeground(cur.expectedProfit >= 0 ? PROFIT_GREEN : LOSS_RED);
 
         String shortReason = cur.reason != null ? cur.reason : "";

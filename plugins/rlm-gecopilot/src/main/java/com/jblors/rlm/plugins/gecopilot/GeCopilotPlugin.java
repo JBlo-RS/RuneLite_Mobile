@@ -4,6 +4,7 @@ import com.google.gson.Gson;
 import com.google.inject.Provides;
 import com.jblors.rlm.plugins.gecopilot.GeMaths.BuyLimitTracker;
 import com.jblors.rlm.plugins.gecopilot.LocalStore.AccountData;
+import com.jblors.rlm.plugins.gecopilot.LocalStore.FiveMinCache;
 import com.jblors.rlm.plugins.gecopilot.LocalStore.HourlyCache;
 import com.jblors.rlm.plugins.gecopilot.LocalStore.MappingCache;
 import com.jblors.rlm.plugins.gecopilot.MarketModels.AllocationResult;
@@ -125,6 +126,9 @@ public final class GeCopilotPlugin extends Plugin
     private GeChatboxHelper chatboxHelper;
     private PredictionAccuracyTracker accuracyTracker;
     private AlphaV5Engine alphaV5Engine;
+    private ArbitrageEngine arbitrageEngine;
+    private SwingEngine swingEngine;
+    private CrowdFeedbackTracker crowdTracker;
     private FcComparisonLogger fcComparisonLogger;
 
     private GeCopilotPanel panel;
@@ -183,6 +187,9 @@ public final class GeCopilotPlugin extends Plugin
         chatboxHelper = new GeChatboxHelper(client);
         accuracyTracker = new PredictionAccuracyTracker(dataDir, riskEngine.getTaxExempt());
         alphaV5Engine = AlphaV5Engine.loadDefault(riskEngine.getTaxExempt());
+        arbitrageEngine = new ArbitrageEngine(riskEngine.getTaxExempt());
+        swingEngine = new SwingEngine(riskEngine.getTaxExempt());
+        crowdTracker = new CrowdFeedbackTracker();
         fcComparisonLogger = new FcComparisonLogger(dataDir, gson);
         sessionStartEpochSec = Instant.now().getEpochSecond();
 
@@ -200,7 +207,12 @@ public final class GeCopilotPlugin extends Plugin
             @Override
             public void onSkip(int itemId)
             {
-                skippedItems.put(itemId, Instant.now().getEpochSecond() + config.skipMinutes() * 60L);
+                long now = Instant.now().getEpochSecond();
+                skippedItems.put(itemId, now + config.skipMinutes() * 60L);
+                if (crowdTracker != null && config.enableAntiCrowd())
+                {
+                    crowdTracker.recordSkip(itemId, now);
+                }
                 saveAccountAsync();
                 recomputeSuggestionsAsync();
             }
@@ -211,6 +223,12 @@ public final class GeCopilotPlugin extends Plugin
                 playerBlocklist.add(itemId);
                 saveAccountAsync();
                 recomputeSuggestionsAsync();
+            }
+
+            @Override
+            public void onTradingModeSelected(TradingMode mode)
+            {
+                configManager.setConfiguration(CONFIG_GROUP, "tradingMode", mode);
             }
 
             @Override
@@ -291,6 +309,8 @@ public final class GeCopilotPlugin extends Plugin
                 panel.setStatus("Loading cache...", COLOR_INFO);
                 MappingCache mc = localStore.loadMappingCache();
                 if (mc != null) wikiClient.loadCachedMappings(mc.items, mc.savedAt);
+                FiveMinCache fmc = localStore.loadFiveMinCache();
+                if (fmc != null) wikiClient.loadCached5m(fmc.buckets);
                 HourlyCache hc = localStore.loadHourlyCache();
                 if (hc != null) wikiClient.loadCachedHourly(hc.buckets);
             }
@@ -992,6 +1012,32 @@ public final class GeCopilotPlugin extends Plugin
         }
 
         int deltaQty = offer.getQuantitySold() - prevFilled;
+        if (recordFills && crowdTracker != null && side == 0)
+        {
+            // Detect manual buy bid bump while unfilled -> strong signal the item is contested
+            if (prev != null
+                && "BUYING".equals(prev.state)
+                && state == GrandExchangeOfferState.BUYING
+                && prev.itemId == offer.getItemId()
+                && offer.getPrice() > prev.price
+                && offer.getQuantitySold() == prev.filled)
+            {
+                crowdTracker.recordOutbid(offer.getItemId(), now);
+                saveAccountAsync();
+            }
+            else if (state == GrandExchangeOfferState.CANCELLED_BUY)
+            {
+                long started = offerFirstSeen.getOrDefault(slot, now);
+                boolean mostlyUnfilled = offer.getQuantitySold() == 0
+                    || (offer.getTotalQuantity() > 0 && offer.getQuantitySold() * 4L < offer.getTotalQuantity() && (now - started) >= 120L);
+                if (mostlyUnfilled)
+                {
+                    crowdTracker.recordUnfilledCancel(offer.getItemId(), now);
+                    saveAccountAsync();
+                }
+            }
+        }
+
         if (recordFills && deltaQty > 0)
         {
             long deltaGp = Math.max(0L, offer.getSpent() - prevSpent);
@@ -1016,6 +1062,11 @@ public final class GeCopilotPlugin extends Plugin
                 {
                     list.add(fillMin);
                     if (list.size() > 25) list.remove(0);
+                }
+                if (side == 0 && crowdTracker != null)
+                {
+                    int expectedEta = config != null ? Math.max(10, config.adjustMode().minutes) : 30;
+                    crowdTracker.recordBuyFill(offer.getItemId(), fillMin, expectedEta, now);
                 }
             }
             saveAccountAsync();
@@ -1106,21 +1157,26 @@ public final class GeCopilotPlugin extends Plugin
 
                 if (ok && !wikiClient.isBackfillDone())
                 {
-                    wikiClient.backfill24hIfNeeded(
+                    Runnable saveCaches = () -> {
+                        try
+                        {
+                            long saveNow = Instant.now().getEpochSecond();
+                            localStore.saveMappingCache(wikiClient.getMappings(), saveNow);
+                            localStore.saveFiveMinCache(wikiClient.export5mCache(saveNow), saveNow);
+                            localStore.saveHourlyCache(wikiClient.exportHourlyCache(saveNow), saveNow);
+                        }
+                        catch (Throwable cacheErr)
+                        {
+                            log.warn("Cache save skipped: {}", cacheErr.getMessage());
+                        }
+                    };
+                    wikiClient.backfillHistoryIfNeeded(
                         now,
                         msg -> panel.setStatus(msg, COLOR_INFO),
-                        this::recomputeSuggestionsNow
+                        this::recomputeSuggestionsNow,
+                        saveCaches
                     );
-                    // Save compact caches safely
-                    try
-                    {
-                        localStore.saveMappingCache(wikiClient.getMappings(), now);
-                        localStore.saveHourlyCache(wikiClient.exportHourlyCache(now), now);
-                    }
-                    catch (Throwable cacheErr)
-                    {
-                        log.warn("Cache save skipped: {}", cacheErr.getMessage());
-                    }
+                    saveCaches.run();
                     recomputeSuggestionsNow();
                 }
             }
@@ -1191,33 +1247,53 @@ public final class GeCopilotPlugin extends Plugin
         p.reservedSlots = config.reservedSlots();
         p.f2pOnly = config.f2pOnlyMode();
 
+        TradingMode mode = config.tradingMode() != null ? config.tradingMode() : TradingMode.FLIP;
+        CrowdFeedbackTracker activeCrowd = config.enableAntiCrowd() ? crowdTracker : null;
+
         AllocationResult res = null;
         boolean usedAlphaV5 = false;
-        if (alphaV5Engine != null && alphaV5Engine.isReady())
+        if (mode == TradingMode.ARBITRAGE && arbitrageEngine != null)
         {
-            AllocationResult v5 = alphaV5Engine.allocate(
+            res = arbitrageEngine.allocate(
                 p, wikiClient, buyLimitTracker, now, playerBlocklist, activeSkips,
-                fifoTracker.getOpenCostBasis(), stale, staleReason
+                fifoTracker.getOpenCostBasis(), stale, staleReason, activeCrowd
             );
-            if (alphaV5Engine.getLastScoredCount() > 0)
-            {
-                res = v5;
-                usedAlphaV5 = true;
-            }
         }
-        if (res == null)
+        else if (mode == TradingMode.SWING && swingEngine != null)
         {
-            Map<Integer, ItemFeatures> features = wikiClient.buildAllFeatures(now, riskEngine);
-            res = flipEngine.allocate(
-                p, features, buyLimitTracker, now, playerBlocklist, activeSkips,
-                fifoTracker.getOpenCostBasis(), playerFillHistory, stale, staleReason
+            res = swingEngine.allocate(
+                p, wikiClient, buyLimitTracker, now, playerBlocklist, activeSkips,
+                fifoTracker.getOpenCostBasis(), stale, staleReason, activeCrowd
             );
+        }
+        else
+        {
+            if (alphaV5Engine != null && alphaV5Engine.isReady())
+            {
+                AllocationResult v5 = alphaV5Engine.allocate(
+                    p, wikiClient, buyLimitTracker, now, playerBlocklist, activeSkips,
+                    fifoTracker.getOpenCostBasis(), stale, staleReason, activeCrowd
+                );
+                if (alphaV5Engine.getLastScoredCount() > 0)
+                {
+                    res = v5;
+                    usedAlphaV5 = true;
+                }
+            }
+            if (res == null)
+            {
+                Map<Integer, ItemFeatures> features = wikiClient.buildAllFeatures(now, riskEngine);
+                res = flipEngine.allocate(
+                    p, features, buyLimitTracker, now, playerBlocklist, activeSkips,
+                    fifoTracker.getOpenCostBasis(), playerFillHistory, stale, staleReason
+                );
+            }
         }
         lastResult.set(res);
         int totalSlots = cachedMembers ? 8 : 3;
         panel.updateResult(res, p.offers, cachedCoins, totalSlots);
         maybeNotifyChatSuggestion(res);
-        if (accuracyTracker != null && !stale)
+        if (accuracyTracker != null && !stale && mode == TradingMode.FLIP)
         {
             accuracyTracker.recordSuggestions(res.suggestions, p.adjustIntervalMinutes, now);
             accuracyTracker.evaluateMature(wikiClient, now);
@@ -1237,7 +1313,7 @@ public final class GeCopilotPlugin extends Plugin
                 }
             }
         }
-        else if (!usedAlphaV5)
+        else if (!usedAlphaV5 && mode == TradingMode.FLIP)
         {
             maybeEnrichTop5mAsync(res, p.offers, now);
         }
@@ -1365,6 +1441,7 @@ public final class GeCopilotPlugin extends Plugin
         if (panel != null)
         {
             panel.syncModeControls(
+                config.tradingMode(),
                 config.riskProfile(),
                 config.adjustMode(),
                 config.sellOnlyMode(),
@@ -1399,6 +1476,7 @@ public final class GeCopilotPlugin extends Plugin
         if (data.skips != null) skippedItems.putAll(data.skips);
         playerFillHistory.clear();
         if (data.fillHistory != null) playerFillHistory.putAll(data.fillHistory);
+        if (crowdTracker != null) crowdTracker.loadRecords(data.crowdFeedback);
     }
 
     private void saveAccountAsync()
@@ -1426,6 +1504,10 @@ public final class GeCopilotPlugin extends Plugin
             data.blocklist = new HashSet<>(playerBlocklist);
             data.skips = new HashMap<>(skippedItems);
             data.fillHistory = new HashMap<>(playerFillHistory);
+            if (crowdTracker != null)
+            {
+                data.crowdFeedback = crowdTracker.exportActiveRecords(now);
+            }
             localStore.saveAccount(activeAccountKey, data);
         }
         catch (Throwable t)
